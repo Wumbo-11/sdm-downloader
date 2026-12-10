@@ -65,6 +65,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
@@ -76,7 +77,7 @@ import dev.wumbo.sdm.ui.theme.SdmTheme
 import kotlin.math.roundToInt
 
 class FloatingOverlayManager(private val ctx: Context) {
-    private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private var activeWm: WindowManager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var mainView: ComposeView? = null
     private var dismissView: ComposeView? = null
     private var mainOwner: OverlayLifecycleOwner? = null
@@ -87,13 +88,24 @@ class FloatingOverlayManager(private val ctx: Context) {
     private var savedBubbleX: Int = 0
     private var savedBubbleY: Int = 0
 
-    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(ctx)
+    fun canDrawOverlays(): Boolean = SdmAccessibilityService.instance != null || Settings.canDrawOverlays(ctx)
+
+    private fun resolveHostAndType(): Pair<WindowManager, Int> {
+        val a11y = SdmAccessibilityService.instance
+        if (a11y != null) {
+            return (a11y.getSystemService(Context.WINDOW_SERVICE) as WindowManager) to
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        }
+        return (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager) to overlayType()
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
         if (!canDrawOverlays()) return
         if (mainView != null) return
 
+        val (wm, winType) = resolveHostAndType()
+        activeWm = wm
         val dm = ctx.resources.displayMetrics
         val screenH = dm.heightPixels
 
@@ -115,7 +127,7 @@ class FloatingOverlayManager(private val ctx: Context) {
         val dParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             (130 * dm.density).roundToInt(),
-            overlayType(),
+            winType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -123,7 +135,7 @@ class FloatingOverlayManager(private val ctx: Context) {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         }
-        runCatching { wm.addView(dView, dParams) }
+        runCatching { activeWm.addView(dView, dParams) }
         dismissView = dView
         dismissOwner = dOwner
 
@@ -132,7 +144,7 @@ class FloatingOverlayManager(private val ctx: Context) {
         val mParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType(),
+            winType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
@@ -165,7 +177,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 p.flags = targetFlags
                                 p.x = targetX
                                 p.y = targetY
-                                runCatching { wm.updateViewLayout(this, p) }
+                                runCatching { activeWm.updateViewLayout(this, p) }
                             }
                         },
                         onDragStart = { isDraggingState.value = true },
@@ -178,7 +190,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 savedBubbleY = p.y + dy.roundToInt()
                             }
                             p.y += dy.roundToInt()
-                            runCatching { wm.updateViewLayout(this, p) }
+                            runCatching { activeWm.updateViewLayout(this, p) }
                             val approxScreenY = (screenH / 2f) + p.y + localY
                             isHoveringDismissState.value = approxScreenY > screenH * 0.78f
                         },
@@ -194,20 +206,20 @@ class FloatingOverlayManager(private val ctx: Context) {
                             val p = mainParams ?: return@FloatingOverlayRoot
                             p.x = 0
                             p.y = 0
-                            runCatching { wm.updateViewLayout(this, p) }
+                            runCatching { activeWm.updateViewLayout(this, p) }
                         }
                     )
                 }
             }
         }
-        runCatching { wm.addView(mView, mParams) }
+        runCatching { activeWm.addView(mView, mParams) }
         mainView = mView
         mainOwner = mOwner
     }
 
     fun hide() {
-        mainView?.let { runCatching { wm.removeView(it) } }
-        dismissView?.let { runCatching { wm.removeView(it) } }
+        mainView?.let { runCatching { activeWm.removeView(it) } }
+        dismissView?.let { runCatching { activeWm.removeView(it) } }
         mainOwner?.onDestroy()
         dismissOwner?.onDestroy()
         mainView = null

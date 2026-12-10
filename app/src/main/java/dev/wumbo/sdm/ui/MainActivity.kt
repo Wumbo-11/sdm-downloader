@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.theme.SdmTheme
@@ -28,8 +29,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // If overlay permission is already granted, launch the ¼-screen floating window directly!
-        if (Settings.canDrawOverlays(this)) {
+        // If overlay permission or Accessibility overlay is active, launch the ¼-screen floating window directly!
+        if (Settings.canDrawOverlays(this) || SdmAccessibilityService.isRunning) {
             DownloadService.showOverlay(this)
             finish()
             @Suppress("DEPRECATION")

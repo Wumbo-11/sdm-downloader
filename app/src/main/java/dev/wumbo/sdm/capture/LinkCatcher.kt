@@ -4,10 +4,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
+import dev.wumbo.sdm.data.RadarItem
+import dev.wumbo.sdm.data.RadarStore
 import dev.wumbo.sdm.service.DownloadService
+import kotlin.concurrent.thread
 
 object LinkCatcher {
-    private val URL_REGEX = Regex("https?://[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+    private val URL_REGEX = Regex("(https?://[^\\s\"'<>]+|magnet:\\?xt=[^\\s\"'<>]+)", RegexOption.IGNORE_CASE)
     private val DOWNLOAD_EXT_REGEX = Regex(
         "\\.(zip|rar|7z|tar|gz|bz2|xz|apk|apks|xapk|mp4|mkv|webm|avi|mov|mp3|flac|aac|ogg|wav|pdf|iso|img|exe|msi|dmg|deb|rpm|bin|torrent)(\\?.*)?$",
         RegexOption.IGNORE_CASE
@@ -23,7 +26,10 @@ object LinkCatcher {
         return URL_REGEX.find(raw.trim())?.value?.trimEnd('.', ',', ')', ']')
     }
 
-    fun looksDownloadable(url: String): Boolean = DOWNLOAD_EXT_REGEX.containsMatchIn(url)
+    fun looksDownloadable(url: String): Boolean {
+        if (url.startsWith("magnet:", ignoreCase = true)) return true
+        return DOWNLOAD_EXT_REGEX.containsMatchIn(url) || MediaExtractor.isSocialOrPageHost(url)
+    }
 
     fun readClipboardUrl(ctx: Context): String? {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
@@ -36,11 +42,9 @@ object LinkCatcher {
     @Synchronized
     fun dispatchIfNew(ctx: Context, url: String, force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
-        // Prevent duplicate trigger within 8s for same URL
         if (url == lastUrl && now - lastCaughtMs < 8000L) {
             return false
         }
-        // Never auto-enqueue if this exact URL is already active/queued/connecting
         val existingActive = DownloadStore.tasks.value.firstOrNull { t ->
             (t.url == url || t.finalUrl == url) &&
                 (t.state == DownloadState.QUEUED ||
@@ -54,6 +58,25 @@ object LinkCatcher {
 
         lastUrl = url
         lastCaughtMs = now
+
+        if (url.startsWith("magnet:", ignoreCase = true)) {
+            RadarStore.add(RadarItem(url, "Magnet Torrent", "Torrent"))
+            DownloadService.enqueue(ctx, url, showFloating = true)
+            return true
+        }
+
+        if (MediaExtractor.isSocialOrPageHost(url) && !DOWNLOAD_EXT_REGEX.containsMatchIn(url)) {
+            DownloadService.showOverlay(ctx)
+            thread(name = "sdm-media-extract") {
+                val resolved = MediaExtractor.resolveToRadar(url)
+                if (resolved.size == 1) {
+                    val item = resolved.first()
+                    DownloadService.enqueue(ctx, item.url, cookie = item.cookie, referer = item.referer, ua = item.userAgent, showFloating = true)
+                }
+            }
+            return true
+        }
+
         DownloadService.enqueue(ctx, url, showFloating = true)
         return true
     }

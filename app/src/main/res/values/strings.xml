@@ -4,4 +4,5 @@
     <string name="accessibility_service_label">SDM Smart Link Catcher</string>
     <string name="accessibility_service_desc">Mendeteksi link unduhan yang disalin atau diklik di browser untuk langsung memunculkan Floating SDM.</string>
     <string name="tile_label">Tangkap Link SDM</string>
+    <string name="tile_open_label">Buka SDM</string>
 </resources>

@@ -23,6 +23,7 @@ class SdmAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         isRunning = true
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         // Record initial clipboard URL so we never auto-download an old link already in clipboard
@@ -38,11 +39,16 @@ class SdmAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         isRunning = false
+        instance = null
         runCatching { clipboardManager?.removePrimaryClipChangedListener(clipListener) }
         super.onDestroy()
     }
 
     companion object {
+        @Volatile
+        var instance: SdmAccessibilityService? = null
+            private set
+
         @Volatile
         var isRunning: Boolean = false
             private set

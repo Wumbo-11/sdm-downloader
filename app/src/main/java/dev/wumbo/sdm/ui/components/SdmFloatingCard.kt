@@ -1,9 +1,16 @@
 package dev.wumbo.sdm.ui.components
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -34,6 +41,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -46,7 +54,9 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Minimize
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -76,6 +86,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.wumbo.sdm.capture.AdBlockEngine
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
 import dev.wumbo.sdm.data.AppLanguage
@@ -85,6 +97,8 @@ import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.Formatters
 import dev.wumbo.sdm.data.PaletteStyle
+import dev.wumbo.sdm.data.RadarItem
+import dev.wumbo.sdm.data.RadarStore
 import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.data.SdmStrings
 import dev.wumbo.sdm.data.ThemeMode
@@ -112,11 +126,13 @@ fun SdmFloatingCard(
     val settings by SdmPrefs.settings.collectAsState()
     val s = rememberSdmStrings()
     val tasks by DownloadStore.tasks.collectAsState()
+    val radarItems by RadarStore.items.collectAsState()
     val pagerState = rememberPagerState(pageCount = { 3 })
     var showAddBar by remember { mutableStateOf(false) }
+    var showRadarBrowser by remember { mutableStateOf(false) }
 
-    LaunchedEffect(showAddBar) {
-        onRequestFocusable(showAddBar)
+    LaunchedEffect(showAddBar, showRadarBrowser) {
+        onRequestFocusable(showAddBar || showRadarBrowser)
     }
 
     val activeTasks = remember(tasks) {
@@ -128,14 +144,19 @@ fun SdmFloatingCard(
 
     val scale = settings.floatingScale.coerceIn(0.75f, 1.35f)
     val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
-    // Resize only on settledPage so horizontal swipe runs at pure 60-120fps without WindowManager relayout stutter
-    val targetPagerHeight = when (pagerState.settledPage) {
-        0 -> when {
-            activeTasks.size <= 1 -> (185.dp * scale)
-            activeTasks.size == 2 -> (300.dp * scale)
-            else -> (415.dp * scale)
+    val screenHeightDp = ctx.resources.displayMetrics.let { it.heightPixels / it.density }
+    // Resize smoothly: Radar/Mini Browser expands to ~58% height for comfortable browsing; tabs stay compact
+    val targetPagerHeight = if (showRadarBrowser) {
+        (screenHeightDp * 0.56f).coerceIn(360f, 540f).dp
+    } else {
+        when (pagerState.settledPage) {
+            0 -> when {
+                activeTasks.size <= 1 -> (185.dp * scale)
+                activeTasks.size == 2 -> (300.dp * scale)
+                else -> (415.dp * scale)
+            }
+            else -> (235.dp * scale)
         }
-        else -> (235.dp * scale)
     }
     val animatedPagerHeight by animateDpAsState(
         targetValue = targetPagerHeight,
@@ -197,7 +218,11 @@ fun SdmFloatingCard(
             ) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
+                    color = if (showRadarBrowser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.clickable {
+                        showRadarBrowser = !showRadarBrowser
+                        if (showRadarBrowser) showAddBar = false
+                    }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -206,15 +231,15 @@ fun SdmFloatingCard(
                     ) {
                         Icon(
                             Icons.Rounded.Bolt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            contentDescription = "Radar",
+                            tint = if (showRadarBrowser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "SDM",
+                            text = if (radarItems.isNotEmpty()) "SDM ${radarItems.size}" else "SDM",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = if (showRadarBrowser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
@@ -227,11 +252,12 @@ fun SdmFloatingCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     tabNames.forEachIndexed { idx, label ->
-                        val selected = pagerState.currentPage == idx
+                        val selected = !showRadarBrowser && pagerState.currentPage == idx
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier.clickable {
+                                showRadarBrowser = false
                                 scope.launch { pagerState.animateScrollToPage(idx) }
                             }
                         ) {
@@ -299,18 +325,30 @@ fun SdmFloatingCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // Swipeable Content Area with Pre-composed Pages & Smooth Height
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 2,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(animatedPagerHeight)
-            ) { page ->
-                when (page) {
-                    0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
-                    1 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
-                    2 -> CompactSettingsList(ctx = ctx, s = s)
+            // Swipeable Content Area or Mini Sniffer Browser
+            if (showRadarBrowser) {
+                RadarBrowserPanel(
+                    ctx = ctx,
+                    s = s,
+                    radarItems = radarItems,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(animatedPagerHeight),
+                    onDownloadTriggered = { showRadarBrowser = false }
+                )
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 2,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(animatedPagerHeight)
+                ) { page ->
+                    when (page) {
+                        0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
+                        1 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
+                        2 -> CompactSettingsList(ctx = ctx, s = s)
+                    }
                 }
             }
         }
@@ -852,6 +890,260 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings) {
                     }
                 }
             }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun RadarBrowserPanel(
+    ctx: Context,
+    s: dev.wumbo.sdm.data.SdmStrings,
+    radarItems: List<RadarItem>,
+    modifier: Modifier = Modifier,
+    onDownloadTriggered: () -> Unit
+) {
+    var urlInput by remember { mutableStateOf("https://dl.lostnode.lol/app") }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var currentPageUrl by remember { mutableStateOf("https://dl.lostnode.lol/app") }
+
+    fun navigateTo(raw: String) {
+        val trimmed = raw.trim()
+        val target = when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+            else -> "https://duckduckgo.com/?q=${Uri.encode(trimmed)}"
+        }
+        urlInput = target
+        webViewRef?.loadUrl(target)
+    }
+
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Real-time Radar strip
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            if (radarItems.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color(0xFF16A34A), modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "${s.adblockActive} • ${s.radarEmpty}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "${s.radarDetected} (${radarItems.size})",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = s.clearBtn,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { RadarStore.clear() }
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        radarItems.forEach { item ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                modifier = Modifier.clickable {
+                                    DownloadService.enqueue(
+                                        ctx,
+                                        item.url,
+                                        cookie = item.cookie,
+                                        referer = item.referer,
+                                        ua = item.userAgent,
+                                        showFloating = true
+                                    )
+                                    onDownloadTriggered()
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "${item.sourceLabel}: ${item.title.take(18)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Compact Browser Address Bar
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+            }
+            OutlinedTextField(
+                value = urlInput,
+                onValueChange = { urlInput = it },
+                placeholder = { Text(s.browserUrlHint, style = MaterialTheme.typography.labelSmall) },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.clickable { navigateTo(urlInput) }
+            ) {
+                Icon(
+                    Icons.Rounded.Public,
+                    contentDescription = "Go",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.padding(7.dp).size(18.dp)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.clickable { navigateTo("https://dl.lostnode.lol/app") }
+            ) {
+                Text(
+                    text = "LostNode",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                )
+            }
+        }
+
+        // Embedded AdBlock + Real-Time Media Sniffer WebView
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { context ->
+                    WebView(context).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.setSupportMultipleWindows(false)
+                        settings.javaScriptCanOpenWindowsAutomatically = false
+                        val ua = settings.userAgentString
+
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val u = request?.url?.toString().orEmpty()
+                                if (u.startsWith("magnet:", true)) {
+                                    RadarStore.add(RadarItem(u, "Magnet Torrent", "Torrent"))
+                                    DownloadService.enqueue(ctx, u, showFloating = true)
+                                    onDownloadTriggered()
+                                    return true
+                                }
+                                if (AdBlockEngine.shouldBlock(u)) return true
+                                return false
+                            }
+
+                            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                val u = request?.url?.toString().orEmpty()
+                                if (AdBlockEngine.shouldBlock(u)) {
+                                    return AdBlockEngine.emptyResponse()
+                                }
+                                val lower = u.lowercase()
+                                val isMedia = lower.contains(".mp4") || lower.contains(".webm") ||
+                                    lower.contains(".mkv") || lower.contains(".mp3") ||
+                                    lower.contains(".m4a") || lower.contains(".apk") ||
+                                    lower.contains(".zip") || lower.contains(".rar") ||
+                                    lower.contains(".7z") || lower.contains(".torrent")
+                                if (isMedia && u.startsWith("http")) {
+                                    val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                                    val name = Uri.parse(u).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media_file"
+                                    val tag = when {
+                                        lower.contains(".apk") -> "APK"
+                                        lower.contains(".torrent") -> "Torrent"
+                                        lower.contains(".zip") || lower.contains(".rar") || lower.contains(".7z") -> "Archive"
+                                        lower.contains(".mp3") || lower.contains(".m4a") -> "Audio"
+                                        else -> "Video"
+                                    }
+                                    RadarStore.add(
+                                        RadarItem(
+                                            url = u,
+                                            title = name,
+                                            sourceLabel = tag,
+                                            cookie = cookie,
+                                            referer = currentPageUrl,
+                                            userAgent = ua
+                                        )
+                                    )
+                                }
+                                return super.shouldInterceptRequest(view, request)
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                if (url != null) {
+                                    currentPageUrl = url
+                                    urlInput = url
+                                }
+                                view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                            }
+                        }
+
+                        setDownloadListener { dlUrl, userAgent, _, _, _ ->
+                            val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                            DownloadService.enqueue(
+                                ctx,
+                                dlUrl,
+                                cookie = cookie,
+                                referer = currentPageUrl,
+                                ua = userAgent ?: ua,
+                                showFloating = true
+                            )
+                            onDownloadTriggered()
+                        }
+
+                        loadUrl(urlInput)
+                        webViewRef = this
+                    }
+                }
+            )
         }
     }
 }

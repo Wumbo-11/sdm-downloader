@@ -21,7 +21,7 @@ class SdmApp : Application() {
             val downloadChannel = NotificationChannel(
                 CHANNEL_DOWNLOADS,
                 "Unduhan Aktif",
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
                 description = "Menampilkan progres unduhan SDM di latar belakang"
                 setShowBadge(false)

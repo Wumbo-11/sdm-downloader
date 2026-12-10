@@ -138,8 +138,20 @@ object Aria2Engine {
         run: ActiveAria2Run,
         onComplete: (DownloadTask) -> Unit
     ) {
-        // Quick probe using original task.url so we get fresh filename, MIME, total size, and HTML/403 check
-        val probe = IdmEngine.probeUrl(initialTask)
+        val isMagnet = initialTask.url.startsWith("magnet:", ignoreCase = true)
+        val probe = if (isMagnet) {
+            IdmEngine.ProbeResult(
+                finalUrl = initialTask.url,
+                totalBytes = -1L,
+                supportsRange = true,
+                suggestedFileName = initialTask.fileName.ifBlank { "torrent_${initialTask.id}" },
+                mimeType = "application/octet-stream",
+                isHtmlError = false,
+                httpCode = 200
+            )
+        } else {
+            IdmEngine.probeUrl(initialTask)
+        }
         if (run.cancelFlag.get()) return
 
         if (probe.isHtmlError) {
@@ -254,11 +266,15 @@ object Aria2Engine {
         // Enqueue download using original permanent URL (so resumes after days/months refresh redirects)
         val options = JSONObject()
             .put("dir", dir.absolutePath)
-            .put("out", resolvedName)
             .put("continue", "true")
             .put("max-connection-per-server", perServer.toString())
             .put("split", wantSplit.toString())
             .put("min-split-size", "1M")
+            .put("bt-stop-timeout", "120")
+            .put("seed-time", "0")
+        if (!isMagnet) {
+            options.put("out", resolvedName)
+        }
         val addParams = JSONArray()
             .put(JSONArray().put(initialTask.url))
             .put(options)
@@ -284,13 +300,14 @@ object Aria2Engine {
 
             if (statusResp != null) {
                 val status = statusResp.optString("status")
-                val total = statusResp.optString("totalLength").toLongOrNull() ?: probe.totalBytes
+                val total = statusResp.optString("totalLength").toLongOrNull()?.takeIf { it > 0L } ?: probe.totalBytes
                 val completed = statusResp.optString("completedLength").toLongOrNull() ?: 0L
                 val speed = statusResp.optString("downloadSpeed").toDoubleOrNull() ?: 0.0
                 val conns = statusResp.optString("connections").toIntOrNull() ?: 0
+                val pieceLength = statusResp.optString("pieceLength").toLongOrNull()?.takeIf { it > 0L } ?: (1024L * 1024L)
                 val bitfield = statusResp.optString("bitfield")
                 val eta = if (total > 0L && speed > 100.0) ((total - completed).coerceAtLeast(0L) / speed).toLong() else -1L
-                val segs = buildSegmentsFromBitfield(bitfield, total, completed, status == "active")
+                val segs = buildSegmentsFromBitfield(bitfield, pieceLength, total, completed, status == "active")
 
                 DownloadStore.updateTelemetry(
                     id = initialTask.id,
@@ -334,7 +351,7 @@ object Aria2Engine {
 
         if (run.cancelFlag.get()) return
 
-        if (finishedStatus != "complete" || !outFile.exists() || outFile.length() <= 0L) {
+        if (finishedStatus != "complete") {
             val errCode = errorMessage.ifBlank { "Unduhan aria2 gagal ($finishedStatus)" }
             DownloadStore.updateTask(initialTask.id) {
                 it.copy(
@@ -348,7 +365,24 @@ object Aria2Engine {
             return
         }
 
-        if (IdmEngine.isHtmlFile(outFile) && !resolvedName.endsWith(".html", true) && !resolvedName.endsWith(".htm", true)) {
+        val downloadedFiles = dir.walkTopDown()
+            .filter { it.isFile && !it.name.endsWith(".aria2") && it.length() > 0L }
+            .toList()
+
+        if (downloadedFiles.isEmpty()) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.FAILED,
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0,
+                    error = "File hasil unduhan kosong"
+                )
+            }
+            return
+        }
+
+        val primaryOut = if (outFile.exists() && outFile.length() > 0L) outFile else downloadedFiles.maxBy { it.length() }
+        if (!isMagnet && IdmEngine.isHtmlFile(primaryOut) && !resolvedName.endsWith(".html", true) && !resolvedName.endsWith(".htm", true)) {
             DownloadStore.updateTask(initialTask.id) {
                 it.copy(
                     state = DownloadState.FAILED,
@@ -361,8 +395,13 @@ object Aria2Engine {
             return
         }
 
-        val finalTotal = outFile.length()
-        val savedUri = IdmEngine.exportToDownloads(ctx, outFile, resolvedName, resolvedMime)
+        val finalTotal = downloadedFiles.sumOf { it.length() }
+        var savedUri = ""
+        for (f in downloadedFiles) {
+            val uri = IdmEngine.exportToDownloads(ctx, f, f.name, resolvedMime)
+            if (f == primaryOut) savedUri = uri
+        }
+        if (savedUri.isBlank()) savedUri = IdmEngine.exportToDownloads(ctx, primaryOut, primaryOut.name, resolvedMime)
         runCatching { dir.deleteRecursively() }
 
         val doneSegs = listOf(SegmentSnapshot(0, 0L, finalTotal, (finalTotal - 1L).coerceAtLeast(0L), SegmentState.DONE))
@@ -370,6 +409,7 @@ object Aria2Engine {
         var finishedTask: DownloadTask? = null
         DownloadStore.updateTask(initialTask.id) {
             val updated = it.copy(
+                fileName = primaryOut.name,
                 downloadedBytes = finalTotal,
                 totalBytes = finalTotal,
                 speedBytesPerSec = 0.0,
@@ -387,49 +427,100 @@ object Aria2Engine {
     }
 
     /**
-     * Converts aria2's hex bitfield into up to 24 SegmentSnapshots for smooth MultiSegmentBar rendering.
+     * Converts aria2's hex bitfield + exact pieceLength + in-flight completedLength into up to 20 SegmentSnapshots
+     * so total filled bar always matches overall download percentage accurately at 60-120fps.
      */
     private fun buildSegmentsFromBitfield(
         bitfield: String,
+        pieceLength: Long,
         total: Long,
         completed: Long,
         isActive: Boolean
     ): List<SegmentSnapshot> {
         if (total <= 0L) return emptyList()
+        val totalPieces = ((total + pieceLength - 1L) / pieceLength).toInt().coerceAtLeast(1)
         if (bitfield.isBlank()) {
             return listOf(
                 SegmentSnapshot(
                     id = 0,
                     start = 0L,
-                    current = completed,
+                    current = completed.coerceIn(0L, total),
                     end = (total - 1L).coerceAtLeast(0L),
                     state = if (isActive) SegmentState.ACTIVE else SegmentState.WAITING
                 )
             )
         }
-        val bucketCount = bitfield.length.coerceIn(1, 24)
-        val segSize = (total / bucketCount).coerceAtLeast(1L)
-        val list = ArrayList<SegmentSnapshot>(bucketCount)
-        for (i in 0 until bucketCount) {
-            val start = i * segSize
-            val end = if (i == bucketCount - 1) total - 1L else ((i + 1) * segSize - 1L)
-            val hexStart = (i * bitfield.length) / bucketCount
-            val hexEnd = (((i + 1) * bitfield.length) / bucketCount).coerceAtLeast(hexStart + 1).coerceAtMost(bitfield.length)
-            var doneBits = 0
-            var totalBits = 0
-            for (j in hexStart until hexEnd) {
-                val nibble = bitfield[j].digitToIntOrNull(16) ?: 0
-                doneBits += Integer.bitCount(nibble)
-                totalBits += 4
+
+        // Decode piece completion bits accurately (ignoring hex padding bits beyond totalPieces)
+        val pieceDone = BooleanArray(totalPieces)
+        var totalDonePieces = 0
+        for (p in 0 until totalPieces) {
+            val hexIdx = p / 4
+            if (hexIdx < bitfield.length) {
+                val nibble = bitfield[hexIdx].digitToIntOrNull(16) ?: 0
+                val bitInNibble = 3 - (p % 4)
+                val isDone = ((nibble shr bitInNibble) and 1) == 1
+                pieceDone[p] = isDone
+                if (isDone) totalDonePieces++
             }
-            val frac = if (totalBits > 0) doneBits.toFloat() / totalBits.toFloat() else 0f
-            val cur = start + ((end - start + 1L) * frac).toLong()
+        }
+
+        val doneBytesFromBits = (totalDonePieces.toLong() * pieceLength).coerceAtMost(total)
+        val inFlightBytes = (completed - doneBytesFromBits).coerceAtLeast(0L)
+
+        val bucketCount = totalPieces.coerceIn(1, 20)
+        val list = ArrayList<SegmentSnapshot>(bucketCount)
+        val bucketCompleted = LongArray(bucketCount)
+        val bucketTotal = LongArray(bucketCount)
+        val bucketStarts = LongArray(bucketCount)
+        val bucketEnds = LongArray(bucketCount)
+
+        var incompleteBucketCount = 0
+        for (i in 0 until bucketCount) {
+            val pStart = (i * totalPieces) / bucketCount
+            val pEnd = (((i + 1) * totalPieces) / bucketCount).coerceAtLeast(pStart + 1).coerceAtMost(totalPieces)
+            val bStart = (pStart.toLong() * pieceLength).coerceAtMost(total)
+            val bEnd = if (i == bucketCount - 1) total - 1L else ((pEnd.toLong() * pieceLength) - 1L).coerceAtMost(total - 1L)
+            bucketStarts[i] = bStart
+            bucketEnds[i] = bEnd
+            bucketTotal[i] = (bEnd - bStart + 1L).coerceAtLeast(1L)
+
+            var doneInBucket = 0L
+            for (p in pStart until pEnd) {
+                if (pieceDone[p]) {
+                    val pByteEnd = (((p + 1).toLong() * pieceLength) - 1L).coerceAtMost(total - 1L)
+                    doneInBucket += (pByteEnd - (p.toLong() * pieceLength) + 1L).coerceAtLeast(0L)
+                }
+            }
+            bucketCompleted[i] = doneInBucket.coerceAtMost(bucketTotal[i])
+            if (bucketCompleted[i] < bucketTotal[i]) incompleteBucketCount++
+        }
+
+        // Distribute in-flight bytes evenly across active incomplete buckets so bar matches real %
+        var extraLeft = inFlightBytes
+        if (extraLeft > 0L && incompleteBucketCount > 0) {
+            val share = (extraLeft / incompleteBucketCount).coerceAtLeast(1L)
+            for (i in 0 until bucketCount) {
+                if (extraLeft <= 0L) break
+                val room = (bucketTotal[i] - bucketCompleted[i]).coerceAtLeast(0L)
+                if (room > 0L) {
+                    val add = share.coerceAtMost(room).coerceAtMost(extraLeft)
+                    bucketCompleted[i] += add
+                    extraLeft -= add
+                }
+            }
+        }
+
+        for (i in 0 until bucketCount) {
+            val bDone = bucketCompleted[i]
+            val bTot = bucketTotal[i]
+            val cur = bucketStarts[i] + bDone
             val segState = when {
-                frac >= 0.99f -> SegmentState.DONE
-                isActive && frac > 0f -> SegmentState.ACTIVE
+                bDone >= bTot -> SegmentState.DONE
+                isActive && bDone > 0L -> SegmentState.ACTIVE
                 else -> SegmentState.WAITING
             }
-            list += SegmentSnapshot(i, start, cur, end, segState)
+            list += SegmentSnapshot(i, bucketStarts[i], cur, bucketEnds[i], segState)
         }
         return list
     }

@@ -56,7 +56,12 @@ data class SdmStrings(
     val bgAurora: String,
     val bgSakura: String,
     val bgSunset: String,
-    val bgCyberGrid: String
+    val bgCyberGrid: String,
+    val radarEmpty: String,
+    val radarDetected: String,
+    val browserUrlHint: String,
+    val adblockActive: String,
+    val clearBtn: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -129,7 +134,12 @@ private val IdStrings = SdmStrings(
     bgAurora = "Aurora",
     bgSakura = "Sakura",
     bgSunset = "Senja",
-    bgCyberGrid = "Cyber Grid"
+    bgCyberGrid = "Cyber Grid",
+    radarEmpty = "Putar video atau buka web di bawah—media & torrent otomatis masuk ke sini",
+    radarDetected = "Media Terdeteksi",
+    browserUrlHint = "Ketik URL atau cari...",
+    adblockActive = "AdBlock Aktif",
+    clearBtn = "Bersihkan"
 )
 
 private val EnStrings = SdmStrings(
@@ -184,7 +194,12 @@ private val EnStrings = SdmStrings(
     bgAurora = "Aurora",
     bgSakura = "Sakura",
     bgSunset = "Sunset",
-    bgCyberGrid = "Cyber Grid"
+    bgCyberGrid = "Cyber Grid",
+    radarEmpty = "Play a video or browse below—media & torrents appear here automatically",
+    radarDetected = "Detected Media",
+    browserUrlHint = "Enter URL or search...",
+    adblockActive = "AdBlock On",
+    clearBtn = "Clear"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

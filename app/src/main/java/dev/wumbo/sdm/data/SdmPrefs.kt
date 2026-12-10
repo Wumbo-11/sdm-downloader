@@ -48,7 +48,8 @@ data class SdmSettings(
     val autoCatchClipboard: Boolean = true,
     val autoRescue: Boolean = true,
     val wifiOnly: Boolean = false,
-    val maxConcurrent: Int = 2
+    val maxConcurrent: Int = 2,
+    val cobaltEndpoint: String = "https://api.cobalt.tools/"
 )
 
 object SdmPrefs {
@@ -83,7 +84,8 @@ object SdmPrefs {
             autoCatchClipboard = prefs.getBoolean("auto_catch_clipboard", true),
             autoRescue = prefs.getBoolean("auto_rescue", true),
             wifiOnly = prefs.getBoolean("wifi_only", false),
-            maxConcurrent = prefs.getInt("max_concurrent", 2).coerceIn(1, 4)
+            maxConcurrent = prefs.getInt("max_concurrent", 2).coerceIn(1, 4),
+            cobaltEndpoint = prefs.getString("cobalt_endpoint", "https://api.cobalt.tools/") ?: "https://api.cobalt.tools/"
         )
     }
 
@@ -102,6 +104,7 @@ object SdmPrefs {
             .putBoolean("auto_rescue", next.autoRescue)
             .putBoolean("wifi_only", next.wifiOnly)
             .putInt("max_concurrent", next.maxConcurrent)
+            .putString("cobalt_endpoint", next.cobaltEndpoint)
             .apply()
     }
 }
