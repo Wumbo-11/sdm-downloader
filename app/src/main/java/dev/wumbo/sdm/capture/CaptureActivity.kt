@@ -25,7 +25,7 @@ class CaptureActivity : Activity() {
         }
 
         if (url != null) {
-            LinkCatcher.dispatchIfNew(this, url, force = true)
+            LinkCatcher.dispatchIfNew(this, url, force = false)
         } else {
             Toast.makeText(this, "Tidak ada link unduhan valid", Toast.LENGTH_SHORT).show()
         }

@@ -17,6 +17,7 @@ import dev.wumbo.sdm.data.SegmentState
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
@@ -25,6 +26,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.net.URLDecoder
+import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -56,9 +58,11 @@ object IdmEngine {
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -71,7 +75,9 @@ object IdmEngine {
         @Volatile var current: Long,
         @Volatile var end: Long,
         @Volatile var state: SegmentState = SegmentState.WAITING,
-        @Volatile var lastProgressMs: Long = System.currentTimeMillis()
+        @Volatile var lastProgressMs: Long = System.currentTimeMillis(),
+        val segSampler: SpeedSampler = SpeedSampler(1500L),
+        @Volatile var rescueRequested: Boolean = false
     ) {
         val remaining: Long get() = (end - current + 1L).coerceAtLeast(0L)
         val isDone: Boolean get() = current > end
@@ -290,6 +296,18 @@ object IdmEngine {
                 if (now - lastMetaSave >= 1500L) {
                     lastMetaSave = now
                     saveMeta(dir, probe.finalUrl, total, segments)
+                    // Relative slow-segment rescue (IDM PC style): recycle segments crawling <15% of average speed
+                    if (autoRescue && conns > 1 && speed > 150_000.0) {
+                        val avgSegSpeed = speed / conns.toDouble()
+                        for (s in segments) {
+                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 256L * 1024L) {
+                                val segSpd = s.segSampler.speedBytesPerSec(now)
+                                if (now - s.lastProgressMs > 3500L || (segSpd < avgSegSpeed * 0.15 && segSpd > 0.0)) {
+                                    s.rescueRequested = true
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Thread.sleep(60L)
@@ -440,26 +458,58 @@ object IdmEngine {
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty body")
                     val stream = body.byteStream()
-                    val buf = ByteArray(32 * 1024)
+                    val buf = ByteArray(64 * 1024)
+                    val writeBuf = ByteArray(128 * 1024)
+                    var writePos = 0
+                    seg.rescueRequested = false
+
                     RandomAccessFile(tmpFile, "rw").use { raf ->
-                        raf.seek(seg.current)
-                        var lastReadCheck = System.currentTimeMillis()
-                        while (!seg.isDone && !run.cancelFlag.get()) {
-                            val allowed = (seg.end - seg.current + 1L).coerceAtMost(buf.size.toLong()).toInt()
-                            if (allowed <= 0) break
-                            val n = stream.read(buf, 0, allowed)
-                            if (n == -1) break
-                            if (n > 0) {
-                                raf.write(buf, 0, n)
-                                seg.current += n.toLong()
-                                seg.lastProgressMs = System.currentTimeMillis()
-                                seg.state = SegmentState.ACTIVE
-                                sampler.record(n.toLong())
-                                retries = 0
-                                lastReadCheck = seg.lastProgressMs
-                            } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 4500L) {
-                                throw IllegalStateException("Slow segment stall")
+                        val channel = raf.channel
+                        var filePos = seg.current
+                        fun flushWriteBuf() {
+                            if (writePos > 0) {
+                                val bb = ByteBuffer.wrap(writeBuf, 0, writePos)
+                                channel.write(bb, filePos)
+                                filePos += writePos.toLong()
+                                seg.current = filePos
+                                writePos = 0
                             }
+                        }
+                        try {
+                            var lastReadCheck = System.currentTimeMillis()
+                            while (!seg.isDone && !run.cancelFlag.get()) {
+                                if (autoRescue && seg.rescueRequested) {
+                                    flushWriteBuf()
+                                    throw IllegalStateException("Relative slow-segment rescue")
+                                }
+                                val pendingTotal = writePos + 0L
+                                val maxAllowed = (seg.end - (filePos + pendingTotal) + 1L).coerceAtMost(buf.size.toLong()).toInt()
+                                if (maxAllowed <= 0) break
+                                val n = stream.read(buf, 0, maxAllowed)
+                                if (n == -1) break
+                                if (n > 0) {
+                                    if (writePos + n > writeBuf.size) {
+                                        flushWriteBuf()
+                                    }
+                                    System.arraycopy(buf, 0, writeBuf, writePos, n)
+                                    writePos += n
+                                    if (writePos >= writeBuf.size) {
+                                        flushWriteBuf()
+                                    }
+                                    val now = System.currentTimeMillis()
+                                    seg.lastProgressMs = now
+                                    seg.state = SegmentState.ACTIVE
+                                    sampler.record(n.toLong(), now)
+                                    seg.segSampler.record(n.toLong(), now)
+                                    retries = 0
+                                    lastReadCheck = now
+                                } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 4500L) {
+                                    flushWriteBuf()
+                                    throw IllegalStateException("Slow segment stall")
+                                }
+                            }
+                        } finally {
+                            flushWriteBuf()
                         }
                     }
                 }

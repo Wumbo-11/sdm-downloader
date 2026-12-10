@@ -20,10 +20,20 @@ enum class PaletteStyle(val label: String) {
     IDM_CLASSIC("IDM Classic")
 }
 
+enum class BackgroundStyle(val label: String) {
+    NONE("Polos"),
+    STARRY_DUNES("Bintang & Bukit"),
+    OCEAN_WAVES("Ombak Samudra"),
+    MOON_RAIN("Hujan Bulan"),
+    AURORA("Aurora"),
+    CYBER_GRID("Cyber Grid")
+}
+
 data class SdmSettings(
     val threads: Int = 16,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
+    val backgroundStyle: BackgroundStyle = BackgroundStyle.STARRY_DUNES,
     val floatingScale: Float = 1.0f,
     val autoCatchClipboard: Boolean = true,
     val autoRescue: Boolean = true,
@@ -52,6 +62,9 @@ object SdmPrefs {
             paletteStyle = runCatching {
                 PaletteStyle.valueOf(prefs.getString("palette_style", PaletteStyle.EXPRESSIVE_DYNAMIC.name)!!)
             }.getOrDefault(PaletteStyle.EXPRESSIVE_DYNAMIC),
+            backgroundStyle = runCatching {
+                BackgroundStyle.valueOf(prefs.getString("background_style", BackgroundStyle.STARRY_DUNES.name)!!)
+            }.getOrDefault(BackgroundStyle.STARRY_DUNES),
             floatingScale = prefs.getFloat("floating_scale", 1.0f).coerceIn(0.75f, 1.35f),
             autoCatchClipboard = prefs.getBoolean("auto_catch_clipboard", true),
             autoRescue = prefs.getBoolean("auto_rescue", true),
@@ -67,6 +80,7 @@ object SdmPrefs {
             .putInt("threads", next.threads)
             .putString("theme_mode", next.themeMode.name)
             .putString("palette_style", next.paletteStyle.name)
+            .putString("background_style", next.backgroundStyle.name)
             .putFloat("floating_scale", next.floatingScale)
             .putBoolean("auto_catch_clipboard", next.autoCatchClipboard)
             .putBoolean("auto_rescue", next.autoRescue)

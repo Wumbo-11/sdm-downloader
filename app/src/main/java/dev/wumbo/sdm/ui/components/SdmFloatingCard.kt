@@ -10,6 +10,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
+import dev.wumbo.sdm.data.BackgroundStyle
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
@@ -131,6 +133,8 @@ fun SdmFloatingCard(
         else -> (235.dp * scale)
     }
 
+    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -155,13 +159,28 @@ fun SdmFloatingCard(
                 )
             ),
         shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        color = if (hasCustomBg) MaterialTheme.colorScheme.surface.copy(alpha = 0.68f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         tonalElevation = 10.dp,
         shadowElevation = 18.dp
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (hasCustomBg) {
+                ThemeBackgroundCanvas(
+                    style = settings.backgroundStyle,
+                    modifier = Modifier.matchParentSize()
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.70f))
+                        else Modifier
+                    )
+                    .padding(12.dp)
+            ) {
             // Compact Header + Tab Switcher + Quick Actions
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -289,6 +308,7 @@ fun SdmFloatingCard(
                     2 -> CompactSettingsList(ctx = ctx)
                 }
             }
+        }
         }
     }
 }
@@ -774,6 +794,20 @@ private fun CompactSettingsList(ctx: Context) {
                             selected = settings.paletteStyle == style,
                             onClick = { SdmPrefs.update { it.copy(paletteStyle = style) } },
                             label = { Text(style.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Text("Latar Belakang Smooth", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BackgroundStyle.entries.forEach { bg ->
+                        FilterChip(
+                            selected = settings.backgroundStyle == bg,
+                            onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } },
+                            label = { Text(bg.label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }

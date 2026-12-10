@@ -8,12 +8,16 @@ import dev.wumbo.sdm.data.SdmPrefs
 
 class SdmAccessibilityService : AccessibilityService() {
     private var clipboardManager: ClipboardManager? = null
+    @Volatile
+    private var lastClipboardUrl: String = ""
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (!SdmPrefs.settings.value.autoCatchClipboard) return@OnPrimaryClipChangedListener
         val url = LinkCatcher.readClipboardUrl(this) ?: return@OnPrimaryClipChangedListener
+        if (url == lastClipboardUrl) return@OnPrimaryClipChangedListener
         if (LinkCatcher.looksDownloadable(url)) {
-            LinkCatcher.dispatchIfNew(this, url)
+            lastClipboardUrl = url
+            LinkCatcher.dispatchIfNew(this, url, force = false)
         }
     }
 
@@ -21,18 +25,13 @@ class SdmAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         isRunning = true
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        // Record initial clipboard URL so we never auto-download an old link already in clipboard
+        lastClipboardUrl = LinkCatcher.readClipboardUrl(this).orEmpty()
         clipboardManager?.addPrimaryClipChangedListener(clipListener)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event == null || !SdmPrefs.settings.value.autoCatchClipboard) return
-        // Also check clipboard on window/notification changes for browsers on Android 10+
-        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            val url = LinkCatcher.readClipboardUrl(this) ?: return
-            if (LinkCatcher.looksDownloadable(url)) {
-                LinkCatcher.dispatchIfNew(this, url)
-            }
-        }
+        // Intentionally do NOT re-read clipboard on notification/window events to prevent duplicate/old-link downloads
     }
 
     override fun onInterrupt() {}

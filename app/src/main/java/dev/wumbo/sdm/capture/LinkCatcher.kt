@@ -2,6 +2,8 @@ package dev.wumbo.sdm.capture
 
 import android.content.ClipboardManager
 import android.content.Context
+import dev.wumbo.sdm.data.DownloadState
+import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.service.DownloadService
 
 object LinkCatcher {
@@ -34,9 +36,22 @@ object LinkCatcher {
     @Synchronized
     fun dispatchIfNew(ctx: Context, url: String, force: Boolean = false): Boolean {
         val now = System.currentTimeMillis()
-        if (!force && url == lastUrl && now - lastCaughtMs < 5000L) {
+        // Prevent duplicate trigger within 8s for same URL
+        if (url == lastUrl && now - lastCaughtMs < 8000L) {
             return false
         }
+        // Never auto-enqueue if this exact URL is already active/queued/connecting
+        val existingActive = DownloadStore.tasks.value.firstOrNull { t ->
+            (t.url == url || t.finalUrl == url) &&
+                (t.state == DownloadState.QUEUED ||
+                    t.state == DownloadState.CONNECTING ||
+                    t.state == DownloadState.RUNNING)
+        }
+        if (existingActive != null && !force) {
+            DownloadStore.showOverlay(existingActive.id, minimized = false)
+            return false
+        }
+
         lastUrl = url
         lastCaughtMs = now
         DownloadService.enqueue(ctx, url, showFloating = true)

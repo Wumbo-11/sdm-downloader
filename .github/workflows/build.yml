@@ -30,6 +30,7 @@ jobs:
           mkdir -p "$HOME/.sdm-signing"
           if [ -n "$SDM_KEYSTORE_B64" ]; then
             echo "$SDM_KEYSTORE_B64" | base64 -d > "$HOME/.sdm-signing/sdm.jks"
+            echo "KEY_CREATED=false" >> "$GITHUB_ENV"
           else
             keytool -genkeypair -v \
               -keystore "$HOME/.sdm-signing/sdm.jks" \
@@ -37,12 +38,21 @@ jobs:
               -alias sdm \
               -storepass sdmpass123 -keypass sdmpass123 \
               -dname "CN=SDM, OU=Dev, O=Wumbo, L=ID, ST=ID, C=ID"
+            echo "KEY_CREATED=true" >> "$GITHUB_ENV"
           fi
           cat <<EOF > "$HOME/.sdm-signing/signing.properties"
           store=$HOME/.sdm-signing/sdm.jks
           alias=sdm
           pass=sdmpass123
           EOF
+
+      - name: Upload initial keystore (one-time setup)
+        if: env.KEY_CREATED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdm-keystore-init
+          path: ~/.sdm-signing/sdm.jks
+          retention-days: 1
 
       - name: Build Release APK
         run: |
