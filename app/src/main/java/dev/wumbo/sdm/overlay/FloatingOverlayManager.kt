@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -29,11 +30,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,9 +47,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,7 +68,7 @@ import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
-import dev.wumbo.sdm.data.Formatters
+import dev.wumbo.sdm.data.SdmPrefs
 import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.components.rememberLiveTelemetry
 import dev.wumbo.sdm.ui.theme.SdmTheme
@@ -82,6 +83,8 @@ class FloatingOverlayManager(private val ctx: Context) {
     private var mainParams: WindowManager.LayoutParams? = null
     private var isDraggingState = mutableStateOf(false)
     private var isHoveringDismissState = mutableStateOf(false)
+    private var savedBubbleX: Int = 0
+    private var savedBubbleY: Int = 0
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(ctx)
 
@@ -154,18 +157,24 @@ class FloatingOverlayManager(private val ctx: Context) {
                             } else {
                                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             }
-                            if (p.width != targetW || p.flags != targetFlags) {
+                            val targetX = if (minimized) savedBubbleX else 0
+                            val targetY = if (minimized) savedBubbleY else 0
+                            if (p.width != targetW || p.flags != targetFlags || p.x != targetX || p.y != targetY) {
                                 p.width = targetW
                                 p.flags = targetFlags
-                                if (!minimized) p.x = 0
+                                p.x = targetX
+                                p.y = targetY
                                 runCatching { wm.updateViewLayout(this, p) }
                             }
                         },
                         onDragStart = { isDraggingState.value = true },
                         onDragDelta = { dx, dy, localY ->
                             val p = mainParams ?: return@FloatingOverlayRoot
-                            if (p.width == WindowManager.LayoutParams.WRAP_CONTENT) {
+                            val isBubble = p.width == WindowManager.LayoutParams.WRAP_CONTENT
+                            if (isBubble) {
                                 p.x += dx.roundToInt()
+                                savedBubbleX = p.x
+                                savedBubbleY = p.y + dy.roundToInt()
                             }
                             p.y += dy.roundToInt()
                             runCatching { wm.updateViewLayout(this, p) }
@@ -339,11 +348,16 @@ private fun FloatingPill(
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
+    val settings by SdmPrefs.settings.collectAsState()
     val live = task?.let { rememberLiveTelemetry(it) }
+    val ringTrack = MaterialTheme.colorScheme.surfaceVariant
+    val ringColor = MaterialTheme.colorScheme.primary
+    val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
 
     Surface(
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .size(52.dp)
+            .clip(CircleShape)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { onDragStart() },
@@ -359,38 +373,50 @@ private fun FloatingPill(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onExpand() },
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = opacity),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
         tonalElevation = 6.dp,
         shadowElevation = 10.dp
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(
-                Icons.Rounded.Download,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-            val label = when {
-                task == null || live == null -> "SDM"
-                task.state == DownloadState.COMPLETED -> "100% ✓"
-                else -> {
-                    val pct = (live.smoothProgress * 100f).coerceIn(0f, 100f).roundToInt()
-                    "$pct% • ${Formatters.formatSpeedExact(live.speedBytesPerSec)}"
+            if (task != null && live != null && (task.state == DownloadState.RUNNING || task.state == DownloadState.CONNECTING || task.state == DownloadState.PAUSED)) {
+                val prog = live.smoothProgress.coerceIn(0f, 1f)
+                Canvas(modifier = Modifier.fillMaxSize().padding(3.5.dp)) {
+                    drawArc(
+                        color = ringTrack,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = prog * 360f,
+                        useCenter = false,
+                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                    )
                 }
+                val pct = (prog * 100f).roundToInt()
+                Text(
+                    text = "$pct%",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.Bolt,
+                    contentDescription = "Buka SDM",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
             }
-            Text(
-                text = label,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
     }
 }

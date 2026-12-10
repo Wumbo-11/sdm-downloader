@@ -2,19 +2,33 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+    android:viewportWidth="27"
+    android:viewportHeight="27">
+    <!-- Subtle dark gold pixel frame corners -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M54,26 L54,62 M54,62 L39,47 M54,62 L69,47"
-        android:strokeWidth="7"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round" />
+        android:fillColor="#3A2D0C"
+        android:pathData="M6,6h2v1h-2z M6,7h1v1h-1z M19,6h2v1h-2z M20,7h1v1h-1z M6,20h2v1h-2z M6,19h1v1h-1z M19,20h2v1h-2z M20,19h1v1h-1z" />
+
+    <!-- Pixelated Gold Download Arrow Shaft & Tip (rich gold #F5C451) -->
     <path
-        android:fillColor="#80DEEA"
-        android:pathData="M30,72 L78,72 C80.2,72 82,73.8 82,76 C82,78.2 80.2,80 78,80 L30,80 C27.8,80 26,78.2 26,76 C26,73.8 27.8,72 30,72 Z" />
+        android:fillColor="#F5C451"
+        android:pathData="M12,7h3v7h-3z M9,12h9v2h-9z M10,14h7v1h-7z M11,15h5v1h-5z M12,16h3v1h-3z M13,17h1v1h-1z" />
+
+    <!-- Bright Gold Pixel Highlights (#FFF0A6) -->
     <path
-        android:fillColor="#FFD54F"
-        android:pathData="M30,72 L52,72 L52,80 L30,80 C27.8,80 26,78.2 26,76 C26,73.8 27.8,72 30,72 Z" />
+        android:fillColor="#FFF0A6"
+        android:pathData="M12,7h1v6h-1z M9,12h3v1h-3z M17,8h1v1h-1z M18,7h1v1h-1z" />
+
+    <!-- Deep Gold Pixel Shadow (#B8860B) -->
+    <path
+        android:fillColor="#B8860B"
+        android:pathData="M14,8h1v5h-1z M16,13h2v1h-2z M15,15h1v1h-1z" />
+
+    <!-- Pixelated IDM Multi-Segment Booster Base Bar -->
+    <path
+        android:fillColor="#F5C451"
+        android:pathData="M7,19h3v2h-3z M11,19h4v2h-4z M16,19h2v2h-2z" />
+    <path
+        android:fillColor="#FFF0A6"
+        android:pathData="M19,19h1v2h-1z" />
 </vector>

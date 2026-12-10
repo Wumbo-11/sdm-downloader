@@ -58,7 +58,8 @@ object IdmEngine {
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            // Force HTTP/1.1 so each segment opens a dedicated TCP connection (true IDM-style parallel sockets)
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
@@ -459,7 +460,7 @@ object IdmEngine {
                     val body = resp.body ?: throw IllegalStateException("Empty body")
                     val stream = body.byteStream()
                     val buf = ByteArray(64 * 1024)
-                    val writeBuf = ByteArray(128 * 1024)
+                    val writeBuf = ByteArray(256 * 1024)
                     var writePos = 0
                     seg.rescueRequested = false
 
@@ -691,8 +692,14 @@ object IdmEngine {
     }
 
     private fun calculateSegmentCount(totalBytes: Long, wantThreads: Int): Int {
+        val smartCap = when {
+            totalBytes < 2L * 1024L * 1024L -> 2
+            totalBytes < 10L * 1024L * 1024L -> 4
+            totalBytes < 40L * 1024L * 1024L -> 8
+            else -> wantThreads
+        }
         val maxBySize = (totalBytes / MIN_INITIAL_SEG_BYTES).toInt().coerceAtLeast(1)
-        return wantThreads.coerceAtMost(maxBySize).coerceIn(1, 32)
+        return wantThreads.coerceAtMost(smartCap).coerceAtMost(maxBySize).coerceIn(1, 32)
     }
 
     private fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {

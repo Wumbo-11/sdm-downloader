@@ -38,6 +38,7 @@ data class SdmSettings(
     val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
     val backgroundStyle: BackgroundStyle = BackgroundStyle.STARRY_DUNES,
     val floatingScale: Float = 1.0f,
+    val overlayOpacity: Float = 0.92f,
     val autoCatchClipboard: Boolean = true,
     val autoRescue: Boolean = true,
     val wifiOnly: Boolean = false,
@@ -69,6 +70,7 @@ object SdmPrefs {
                 BackgroundStyle.valueOf(prefs.getString("background_style", BackgroundStyle.STARRY_DUNES.name)!!)
             }.getOrDefault(BackgroundStyle.STARRY_DUNES),
             floatingScale = prefs.getFloat("floating_scale", 1.0f).coerceIn(0.75f, 1.35f),
+            overlayOpacity = prefs.getFloat("overlay_opacity", 0.92f).coerceIn(0.35f, 1.0f),
             autoCatchClipboard = prefs.getBoolean("auto_catch_clipboard", true),
             autoRescue = prefs.getBoolean("auto_rescue", true),
             wifiOnly = prefs.getBoolean("wifi_only", false),
@@ -85,6 +87,7 @@ object SdmPrefs {
             .putString("palette_style", next.paletteStyle.name)
             .putString("background_style", next.backgroundStyle.name)
             .putFloat("floating_scale", next.floatingScale)
+            .putFloat("overlay_opacity", next.overlayOpacity)
             .putBoolean("auto_catch_clipboard", next.autoCatchClipboard)
             .putBoolean("auto_rescue", next.autoRescue)
             .putBoolean("wifi_only", next.wifiOnly)

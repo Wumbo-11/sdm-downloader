@@ -6,9 +6,9 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -123,8 +123,9 @@ fun SdmFloatingCard(
     }
 
     val scale = settings.floatingScale.coerceIn(0.75f, 1.35f)
-    // Dynamic height: expands smoothly up to 3 cards on Downloads tab, shrinks cleanly to default ¼ screen on other tabs
-    val targetPagerHeight = when (pagerState.currentPage) {
+    val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
+    // Resize only on settledPage so horizontal swipe runs at pure 60-120fps without WindowManager relayout stutter
+    val targetPagerHeight = when (pagerState.settledPage) {
         0 -> when {
             activeTasks.size <= 1 -> (185.dp * scale)
             activeTasks.size == 2 -> (300.dp * scale)
@@ -134,10 +135,7 @@ fun SdmFloatingCard(
     }
     val animatedPagerHeight by animateDpAsState(
         targetValue = targetPagerHeight,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
         label = "pagerHeight"
     )
 
@@ -149,7 +147,11 @@ fun SdmFloatingCard(
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(24.dp)),
         shape = RoundedCornerShape(24.dp),
-        color = if (hasCustomBg) MaterialTheme.colorScheme.surface.copy(alpha = 0.68f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        color = if (hasCustomBg) {
+            MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = opacity)
+        },
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         tonalElevation = 10.dp,
@@ -166,7 +168,7 @@ fun SdmFloatingCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
-                        if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.70f))
+                        if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f)))
                         else Modifier
                     )
                     .padding(12.dp)
@@ -769,6 +771,17 @@ private fun CompactSettingsList(ctx: Context) {
                     value = settings.floatingScale,
                     onValueChange = { v -> SdmPrefs.update { it.copy(floatingScale = v) } },
                     valueRange = 0.75f..1.35f
+                )
+
+                Text(
+                    "Opasitas Floating: ${(settings.overlayOpacity * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Slider(
+                    value = settings.overlayOpacity,
+                    onValueChange = { v -> SdmPrefs.update { it.copy(overlayOpacity = v) } },
+                    valueRange = 0.35f..1.0f
                 )
 
                 Text("Tema", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)

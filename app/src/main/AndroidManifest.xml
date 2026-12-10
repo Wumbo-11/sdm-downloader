@@ -77,16 +77,20 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
                 <data android:host="*" />
-                <data android:pathPattern=".*\\.zip" />
-                <data android:pathPattern=".*\\.rar" />
-                <data android:pathPattern=".*\\.7z" />
-                <data android:pathPattern=".*\\.apk" />
-                <data android:pathPattern=".*\\.mp4" />
-                <data android:pathPattern=".*\\.mkv" />
-                <data android:pathPattern=".*\\.mp3" />
-                <data android:pathPattern=".*\\.iso" />
-                <data android:pathPattern=".*\\.exe" />
-                <data android:pathPattern=".*\\.tar\\.gz" />
+                <data android:pathPattern=".*\\.zip.*" />
+                <data android:pathPattern=".*\\.rar.*" />
+                <data android:pathPattern=".*\\.7z.*" />
+                <data android:pathPattern=".*\\.apk.*" />
+                <data android:pathPattern=".*\\.apks.*" />
+                <data android:pathPattern=".*\\.xapk.*" />
+                <data android:pathPattern=".*\\.mp4.*" />
+                <data android:pathPattern=".*\\.mkv.*" />
+                <data android:pathPattern=".*\\.mp3.*" />
+                <data android:pathPattern=".*\\.pdf.*" />
+                <data android:pathPattern=".*\\.iso.*" />
+                <data android:pathPattern=".*\\.exe.*" />
+                <data android:pathPattern=".*\\.bin.*" />
+                <data android:pathPattern=".*\\.tar\\.gz.*" />
             </intent-filter>
         </activity>
 
