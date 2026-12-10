@@ -6,8 +6,8 @@ import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -123,15 +123,23 @@ fun SdmFloatingCard(
     }
 
     val scale = settings.floatingScale.coerceIn(0.75f, 1.35f)
-    // Dynamic max height: expands up to 3 cards on Downloads tab, shrinks smoothly to default ¼ screen on other tabs
-    val tabMaxHeight = when (pagerState.currentPage) {
+    // Dynamic height: expands smoothly up to 3 cards on Downloads tab, shrinks cleanly to default ¼ screen on other tabs
+    val targetPagerHeight = when (pagerState.currentPage) {
         0 -> when {
-            activeTasks.size <= 1 -> (205.dp * scale)
-            activeTasks.size == 2 -> (320.dp * scale)
-            else -> (430.dp * scale)
+            activeTasks.size <= 1 -> (185.dp * scale)
+            activeTasks.size == 2 -> (300.dp * scale)
+            else -> (415.dp * scale)
         }
         else -> (235.dp * scale)
     }
+    val animatedPagerHeight by animateDpAsState(
+        targetValue = targetPagerHeight,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pagerHeight"
+    )
 
     val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
 
@@ -139,25 +147,7 @@ fun SdmFloatingCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
-            .pointerInput(showOverlayControls) {
-                if (!showOverlayControls) return@pointerInput
-                detectDragGestures(
-                    onDragStart = { onDragStart() },
-                    onDragEnd = { onDragEnd() },
-                    onDragCancel = { onDragEnd() },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val rawY = change.position.y + (ctx.resources.displayMetrics.heightPixels / 2f)
-                        onDragDelta(dragAmount.x, dragAmount.y, rawY)
-                    }
-                )
-            }
-            .animateContentSize(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ),
+            .clip(RoundedCornerShape(24.dp)),
         shape = RoundedCornerShape(24.dp),
         color = if (hasCustomBg) MaterialTheme.colorScheme.surface.copy(alpha = 0.68f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -181,9 +171,23 @@ fun SdmFloatingCard(
                     )
                     .padding(12.dp)
             ) {
-            // Compact Header + Tab Switcher + Quick Actions
+            // Compact Header (drag handle) + Tab Switcher + Quick Actions
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(showOverlayControls) {
+                        if (!showOverlayControls) return@pointerInput
+                        detectDragGestures(
+                            onDragStart = { onDragStart() },
+                            onDragEnd = { onDragEnd() },
+                            onDragCancel = { onDragEnd() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                val rawY = change.position.y + (ctx.resources.displayMetrics.heightPixels / 2f)
+                                onDragDelta(dragAmount.x, dragAmount.y, rawY)
+                            }
+                        )
+                    },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
@@ -289,18 +293,13 @@ fun SdmFloatingCard(
 
             Spacer(Modifier.height(8.dp))
 
-            // Swipeable Content Area with Adaptive Height
+            // Swipeable Content Area with Pre-composed Pages & Smooth Height
             HorizontalPager(
                 state = pagerState,
+                beyondViewportPageCount = 2,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 135.dp * scale, max = tabMaxHeight)
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioLowBouncy,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
+                    .height(animatedPagerHeight)
             ) { page ->
                 when (page) {
                     0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, onShowAdd = { showAddBar = true })
