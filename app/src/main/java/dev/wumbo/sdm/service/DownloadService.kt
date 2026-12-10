@@ -164,7 +164,6 @@ class DownloadService : Service() {
             .setContentText(text)
             .setContentIntent(openIntent)
             .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setSilent(true)
             .setOngoing(running.isNotEmpty())
             .addAction(R.drawable.ic_sdm_tile, "Tampilkan Floating", showOverlayIntent)
             .build()

@@ -1060,7 +1060,8 @@ private fun RadarBrowserPanel(
             AndroidView(
                 modifier = Modifier.fillMaxWidth(),
                 factory = { context ->
-                    WebView(context).apply {
+                    val themedCtx = android.view.ContextThemeWrapper(context, android.R.style.Theme_DeviceDefault)
+                    WebView(themedCtx).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
                         settings.mediaPlaybackRequiresUserGesture = false

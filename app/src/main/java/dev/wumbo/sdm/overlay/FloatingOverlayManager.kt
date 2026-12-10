@@ -88,15 +88,22 @@ class FloatingOverlayManager(private val ctx: Context) {
     private var savedBubbleX: Int = 0
     private var savedBubbleY: Int = 0
 
-    fun canDrawOverlays(): Boolean = SdmAccessibilityService.instance != null || Settings.canDrawOverlays(ctx)
+    fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(ctx) || SdmAccessibilityService.instance != null
 
-    private fun resolveHostAndType(): Pair<WindowManager, Int> {
+    private fun resolveHostAndType(): Triple<Context, WindowManager, Int> {
+        // Prefer standard TYPE_APPLICATION_OVERLAY when granted (proven 100% stable on all OEM ROMs)
+        if (Settings.canDrawOverlays(ctx)) {
+            return Triple(ctx, ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager, overlayType())
+        }
         val a11y = SdmAccessibilityService.instance
         if (a11y != null) {
-            return (a11y.getSystemService(Context.WINDOW_SERVICE) as WindowManager) to
+            return Triple(
+                a11y,
+                a11y.getSystemService(Context.WINDOW_SERVICE) as WindowManager,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            )
         }
-        return (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager) to overlayType()
+        return Triple(ctx, ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager, overlayType())
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -104,14 +111,14 @@ class FloatingOverlayManager(private val ctx: Context) {
         if (!canDrawOverlays()) return
         if (mainView != null) return
 
-        val (wm, winType) = resolveHostAndType()
+        val (hostCtx, wm, winType) = resolveHostAndType()
         activeWm = wm
-        val dm = ctx.resources.displayMetrics
+        val dm = hostCtx.resources.displayMetrics
         val screenH = dm.heightPixels
 
         // 1. Bottom drag-to-dismiss target window (non-touchable overlay)
         val dOwner = OverlayLifecycleOwner().also { it.onCreate(); it.onStart(); it.onResume() }
-        val dView = ComposeView(ctx).apply {
+        val dView = ComposeView(hostCtx).apply {
             setViewTreeLifecycleOwner(dOwner)
             setViewTreeSavedStateRegistryOwner(dOwner)
             setViewTreeViewModelStoreOwner(dOwner)
@@ -135,9 +142,13 @@ class FloatingOverlayManager(private val ctx: Context) {
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
         }
-        runCatching { activeWm.addView(dView, dParams) }
-        dismissView = dView
-        dismissOwner = dOwner
+        val dAdded = runCatching { activeWm.addView(dView, dParams) }.isSuccess
+        if (dAdded) {
+            dismissView = dView
+            dismissOwner = dOwner
+        } else {
+            dOwner.onDestroy()
+        }
 
         // 2. Main floating window (full width edge-to-edge when expanded, centered)
         val mOwner = OverlayLifecycleOwner().also { it.onCreate(); it.onStart(); it.onResume() }
@@ -155,7 +166,7 @@ class FloatingOverlayManager(private val ctx: Context) {
         }
         mainParams = mParams
 
-        val mView = ComposeView(ctx).apply {
+        val mView = ComposeView(hostCtx).apply {
             setViewTreeLifecycleOwner(mOwner)
             setViewTreeSavedStateRegistryOwner(mOwner)
             setViewTreeViewModelStoreOwner(mOwner)
@@ -212,9 +223,14 @@ class FloatingOverlayManager(private val ctx: Context) {
                 }
             }
         }
-        runCatching { activeWm.addView(mView, mParams) }
-        mainView = mView
-        mainOwner = mOwner
+        val mAdded = runCatching { activeWm.addView(mView, mParams) }.isSuccess
+        if (mAdded) {
+            mainView = mView
+            mainOwner = mOwner
+        } else {
+            mOwner.onDestroy()
+            mainParams = null
+        }
     }
 
     fun hide() {
