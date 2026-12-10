@@ -1,0 +1,3 @@
+-keep class dev.wumbo.sdm.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

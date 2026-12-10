@@ -1,0 +1,77 @@
+package dev.wumbo.sdm.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("Ikuti Sistem"),
+    LIGHT("Terang"),
+    DARK("Gelap")
+}
+
+enum class PaletteStyle(val label: String) {
+    EXPRESSIVE_DYNAMIC("Material Expressive"),
+    OCEAN_MINT("Ocean Mint"),
+    SUNSET_CORAL("Sunset Coral"),
+    CYBER_VIOLET("Cyber Violet"),
+    IDM_CLASSIC("IDM Classic")
+}
+
+data class SdmSettings(
+    val threads: Int = 16,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
+    val floatingScale: Float = 1.0f,
+    val autoCatchClipboard: Boolean = true,
+    val autoRescue: Boolean = true,
+    val wifiOnly: Boolean = false,
+    val maxConcurrent: Int = 2
+)
+
+object SdmPrefs {
+    private const val PREF_NAME = "sdm_prefs"
+    private lateinit var prefs: SharedPreferences
+
+    private val _settings = MutableStateFlow(SdmSettings())
+    val settings: StateFlow<SdmSettings> = _settings.asStateFlow()
+
+    fun init(ctx: Context) {
+        prefs = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        _settings.value = load()
+    }
+
+    private fun load(): SdmSettings {
+        return SdmSettings(
+            threads = prefs.getInt("threads", 16).coerceIn(4, 32),
+            themeMode = runCatching {
+                ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name)!!)
+            }.getOrDefault(ThemeMode.SYSTEM),
+            paletteStyle = runCatching {
+                PaletteStyle.valueOf(prefs.getString("palette_style", PaletteStyle.EXPRESSIVE_DYNAMIC.name)!!)
+            }.getOrDefault(PaletteStyle.EXPRESSIVE_DYNAMIC),
+            floatingScale = prefs.getFloat("floating_scale", 1.0f).coerceIn(0.75f, 1.35f),
+            autoCatchClipboard = prefs.getBoolean("auto_catch_clipboard", true),
+            autoRescue = prefs.getBoolean("auto_rescue", true),
+            wifiOnly = prefs.getBoolean("wifi_only", false),
+            maxConcurrent = prefs.getInt("max_concurrent", 2).coerceIn(1, 4)
+        )
+    }
+
+    fun update(transform: (SdmSettings) -> SdmSettings) {
+        val next = transform(_settings.value)
+        _settings.value = next
+        prefs.edit()
+            .putInt("threads", next.threads)
+            .putString("theme_mode", next.themeMode.name)
+            .putString("palette_style", next.paletteStyle.name)
+            .putFloat("floating_scale", next.floatingScale)
+            .putBoolean("auto_catch_clipboard", next.autoCatchClipboard)
+            .putBoolean("auto_rescue", next.autoRescue)
+            .putBoolean("wifi_only", next.wifiOnly)
+            .putInt("max_concurrent", next.maxConcurrent)
+            .apply()
+    }
+}

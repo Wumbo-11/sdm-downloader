@@ -1,0 +1,731 @@
+package dev.wumbo.sdm.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import dev.wumbo.sdm.data.DownloadState
+import dev.wumbo.sdm.data.DownloadStore
+import dev.wumbo.sdm.data.DownloadTask
+import dev.wumbo.sdm.data.SdmPrefs
+import dev.wumbo.sdm.data.SegmentSnapshot
+import dev.wumbo.sdm.data.SegmentState
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
+import java.net.URLDecoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+
+/**
+ * SDM IDM-style multi-thread downloader engine:
+ * - 4..32 parallel HTTP Range connections
+ * - Dynamic Work-Stealing: finished workers split the largest active segment in half
+ * - Slow-Segment Rescue: stalled connections are recycled and resumed automatically
+ * - Persistent per-segment checkpoints (state.meta) for true Pause/Resume
+ * - High-frequency SpeedSampler & SegmentSnapshot telemetry for 60-120fps UI
+ */
+object IdmEngine {
+    private const val MIN_SPLIT_BYTES = 512L * 1024L
+    private const val MIN_INITIAL_SEG_BYTES = 256L * 1024L
+    private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+
+    private val client: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 96
+            maxRequestsPerHost = 32
+        }
+        OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
+    private class Segment(
+        val id: Int,
+        val start: Long,
+        @Volatile var current: Long,
+        @Volatile var end: Long,
+        @Volatile var state: SegmentState = SegmentState.WAITING,
+        @Volatile var lastProgressMs: Long = System.currentTimeMillis()
+    ) {
+        val remaining: Long get() = (end - current + 1L).coerceAtLeast(0L)
+        val isDone: Boolean get() = current > end
+    }
+
+    private class ActiveRun(
+        val cancelFlag: AtomicBoolean = AtomicBoolean(false),
+        var pool: ExecutorService? = null
+    )
+
+    private val activeRuns = ConcurrentHashMap<Long, ActiveRun>()
+
+    private fun workDir(ctx: Context, id: Long): File = File(ctx.cacheDir, "sdm_$id")
+    private fun metaFile(dir: File): File = File(dir, "state.meta")
+    private fun partFile(dir: File): File = File(dir, "part.tmp")
+
+    fun pause(taskId: Long) {
+        activeRuns.remove(taskId)?.let { run ->
+            run.cancelFlag.set(true)
+            runCatching { run.pool?.shutdownNow() }
+        }
+        DownloadStore.updateTask(taskId) {
+            if (it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING || it.state == DownloadState.QUEUED) {
+                it.copy(state = DownloadState.PAUSED, speedBytesPerSec = 0.0, activeConnections = 0)
+            } else it
+        }
+    }
+
+    fun cancelAndDiscard(ctx: Context, taskId: Long) {
+        pause(taskId)
+        thread { runCatching { workDir(ctx, taskId).deleteRecursively() } }
+        DownloadStore.removeTask(taskId)
+    }
+
+    fun start(
+        ctx: Context,
+        taskId: Long,
+        onComplete: (DownloadTask) -> Unit = {}
+    ) {
+        if (activeRuns.containsKey(taskId)) return
+        val task = DownloadStore.getTask(taskId) ?: return
+        val run = ActiveRun()
+        activeRuns[taskId] = run
+
+        DownloadStore.updateTask(taskId, persist = false) {
+            it.copy(state = DownloadState.CONNECTING, error = "", needsCookie = false)
+        }
+
+        thread(name = "sdm-master-$taskId") {
+            try {
+                executeDownload(ctx.applicationContext, task, run, onComplete)
+            } catch (e: Throwable) {
+                if (!run.cancelFlag.get()) {
+                    DownloadStore.updateTask(taskId) {
+                        it.copy(
+                            state = DownloadState.FAILED,
+                            speedBytesPerSec = 0.0,
+                            activeConnections = 0,
+                            error = e.message ?: "Gagal mengunduh"
+                        )
+                    }
+                }
+            } finally {
+                activeRuns.remove(taskId)
+                runCatching { run.pool?.shutdownNow() }
+            }
+        }
+    }
+
+    private fun executeDownload(
+        ctx: Context,
+        initialTask: DownloadTask,
+        run: ActiveRun,
+        onComplete: (DownloadTask) -> Unit
+    ) {
+        val dir = workDir(ctx, initialTask.id).apply { mkdirs() }
+        val settings = SdmPrefs.settings.value
+        val wantThreads = settings.threads.coerceIn(4, 32)
+        val autoRescue = settings.autoRescue
+
+        val savedMeta = loadMeta(dir)
+        val probe = if (savedMeta == null) {
+            probeUrl(initialTask)
+        } else {
+            ProbeResult(
+                finalUrl = savedMeta.url,
+                totalBytes = savedMeta.totalBytes,
+                supportsRange = true,
+                suggestedFileName = initialTask.fileName,
+                mimeType = initialTask.mimeType,
+                isHtmlError = false,
+                httpCode = 200
+            )
+        }
+
+        if (run.cancelFlag.get()) return
+
+        if (probe.isHtmlError) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.FAILED,
+                    needsCookie = true,
+                    error = "Server mengirim halaman HTML (HTTP ${probe.httpCode}). Coba ambil cookie browser.",
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0
+                )
+            }
+            return
+        }
+
+        if (probe.httpCode >= 400) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.FAILED,
+                    needsCookie = probe.httpCode == 401 || probe.httpCode == 403,
+                    error = "HTTP Error ${probe.httpCode}",
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0
+                )
+            }
+            return
+        }
+
+        val resolvedName = probe.suggestedFileName.ifBlank { initialTask.fileName }
+        val resolvedMime = probe.mimeType.ifBlank { initialTask.mimeType }
+        val total = probe.totalBytes
+        val supportsRange = probe.supportsRange && total > 0L
+
+        DownloadStore.updateTask(initialTask.id, persist = false) {
+            it.copy(
+                finalUrl = probe.finalUrl,
+                fileName = resolvedName,
+                mimeType = resolvedMime,
+                totalBytes = total,
+                supportsRange = supportsRange,
+                state = DownloadState.RUNNING
+            )
+        }
+
+        val tmpFile = partFile(dir)
+        if (!supportsRange) {
+            downloadSingleStream(ctx, initialTask, probe.finalUrl, resolvedName, resolvedMime, total, tmpFile, run, onComplete)
+            return
+        }
+
+        // Prepare pre-allocated file + segments
+        RandomAccessFile(tmpFile, "rw").use { raf ->
+            if (raf.length() != total) raf.setLength(total)
+        }
+
+        val segments = CopyOnWriteArrayList<Segment>()
+        if (savedMeta != null) {
+            segments.addAll(savedMeta.segments)
+        } else {
+            val segCount = calculateSegmentCount(total, wantThreads)
+            val chunk = total / segCount
+            var offset = 0L
+            for (i in 0 until segCount) {
+                val end = if (i == segCount - 1) total - 1L else (offset + chunk - 1L)
+                segments += Segment(i, offset, offset, end, SegmentState.WAITING)
+                offset = end + 1L
+            }
+            saveMeta(dir, probe.finalUrl, total, segments)
+        }
+
+        val sampler = SpeedSampler(1000L)
+        val nextSegId = AtomicInteger(segments.maxOf { it.id } + 1)
+        val activeConns = AtomicInteger(0)
+        val pool = Executors.newCachedThreadPool()
+        run.pool = pool
+
+        val totalDownloaded = AtomicLong(segments.sumOf { (it.current - it.start).coerceAtLeast(0L) })
+        val fatalError = AtomicBoolean(false)
+        val errorMsg = AtomicReferenceCompat("")
+
+        // Launch telemetry & rescue loop
+        val monitorDone = AtomicBoolean(false)
+        val monitorThread = thread(name = "sdm-telemetry-${initialTask.id}") {
+            var lastMetaSave = System.currentTimeMillis()
+            var lastUiPush = 0L
+            while (!monitorDone.get() && !run.cancelFlag.get()) {
+                val now = System.currentTimeMillis()
+                val dl = segments.sumOf { (it.current - it.start).coerceAtLeast(0L) }
+                totalDownloaded.set(dl)
+                val speed = sampler.speedBytesPerSec(now)
+                val remaining = (total - dl).coerceAtLeast(0L)
+                val eta = if (speed > 100.0) (remaining / speed).toLong() else -1L
+                val conns = activeConns.get()
+
+                val snap = segments.map {
+                    SegmentSnapshot(it.id, it.start, it.current, it.end, it.state)
+                }
+                DownloadStore.updateTelemetry(
+                    id = initialTask.id,
+                    downloadedBytes = dl,
+                    totalBytes = total,
+                    speedBytesPerSec = speed,
+                    etaSeconds = eta,
+                    activeConnections = conns,
+                    segments = snap
+                )
+
+                if (now - lastUiPush >= 400L) {
+                    lastUiPush = now
+                    DownloadStore.updateTask(initialTask.id, persist = false) {
+                        it.copy(
+                            downloadedBytes = dl,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta,
+                            activeConnections = conns,
+                            segments = snap
+                        )
+                    }
+                }
+
+                if (now - lastMetaSave >= 1500L) {
+                    lastMetaSave = now
+                    saveMeta(dir, probe.finalUrl, total, segments)
+                }
+
+                Thread.sleep(60L)
+            }
+        }
+
+        // Launch initial segment workers
+        val pendingWorkers = AtomicInteger(0)
+        val allDoneLatch = CountDownLatch(1)
+
+        fun launchWorker(seg: Segment) {
+            if (seg.isDone || run.cancelFlag.get() || fatalError.get()) return
+            pendingWorkers.incrementAndGet()
+            pool.execute {
+                activeConns.incrementAndGet()
+                var completedNormally = false
+                try {
+                    downloadSegmentLoop(
+                        task = initialTask,
+                        url = probe.finalUrl,
+                        seg = seg,
+                        tmpFile = tmpFile,
+                        sampler = sampler,
+                        run = run,
+                        autoRescue = autoRescue
+                    )
+                    completedNormally = seg.isDone
+                } catch (e: Throwable) {
+                    if (!run.cancelFlag.get() && !seg.isDone) {
+                        fatalError.set(true)
+                        errorMsg.set(e.message ?: "Kesalahan segmen")
+                    }
+                } finally {
+                    activeConns.decrementAndGet()
+                    if (completedNormally) {
+                        seg.state = SegmentState.DONE
+                        // Dynamic Work-Stealing: split the largest active segment!
+                        if (!run.cancelFlag.get() && !fatalError.get()) {
+                            stealWork(segments, nextSegId)?.let { stolen ->
+                                launchWorker(stolen)
+                            }
+                        }
+                    }
+                    if (pendingWorkers.decrementAndGet() <= 0) {
+                        allDoneLatch.countDown()
+                    }
+                }
+            }
+        }
+
+        val initialToRun = segments.filter { !it.isDone }
+        if (initialToRun.isEmpty()) {
+            allDoneLatch.countDown()
+        } else {
+            for (s in initialToRun) launchWorker(s)
+        }
+
+        allDoneLatch.await()
+        monitorDone.set(true)
+        runCatching { monitorThread.join(500) }
+        saveMeta(dir, probe.finalUrl, total, segments)
+
+        if (run.cancelFlag.get()) return
+
+        val allSegmentsDone = segments.all { it.isDone }
+        if (!allSegmentsDone || fatalError.get()) {
+            DownloadStore.updateTask(initialTask.id) {
+                it.copy(
+                    state = DownloadState.FAILED,
+                    speedBytesPerSec = 0.0,
+                    activeConnections = 0,
+                    error = errorMsg.get().ifBlank { "Beberapa segmen gagal diunduh" }
+                )
+            }
+            return
+        }
+
+        // Export to /sdcard/Download/SDM/
+        val savedUri = exportToDownloads(ctx, tmpFile, resolvedName, resolvedMime)
+        runCatching { dir.deleteRecursively() }
+
+        val completedSnap = segments.map {
+            SegmentSnapshot(it.id, it.start, it.end + 1L, it.end, SegmentState.DONE)
+        }
+        DownloadStore.updateTelemetry(initialTask.id, total, total, 0.0, 0L, 0, completedSnap)
+        var finishedTask: DownloadTask? = null
+        DownloadStore.updateTask(initialTask.id) {
+            val updated = it.copy(
+                downloadedBytes = total,
+                totalBytes = total,
+                speedBytesPerSec = 0.0,
+                etaSeconds = 0L,
+                activeConnections = 0,
+                savedUri = savedUri,
+                state = DownloadState.COMPLETED,
+                completedAt = System.currentTimeMillis(),
+                segments = completedSnap
+            )
+            finishedTask = updated
+            updated
+        }
+        finishedTask?.let(onComplete)
+    }
+
+    private fun stealWork(segments: CopyOnWriteArrayList<Segment>, nextSegId: AtomicInteger): Segment? {
+        synchronized(segments) {
+            val target = segments
+                .filter { !it.isDone && it.remaining >= MIN_SPLIT_BYTES * 2L }
+                .maxByOrNull { it.remaining } ?: return null
+            val mid = target.current + (target.remaining / 2L)
+            if (mid <= target.current || mid >= target.end) return null
+            val oldEnd = target.end
+            target.end = mid
+            val newSeg = Segment(
+                id = nextSegId.getAndIncrement(),
+                start = mid + 1L,
+                current = mid + 1L,
+                end = oldEnd,
+                state = SegmentState.WAITING
+            )
+            segments.add(newSeg)
+            return newSeg
+        }
+    }
+
+    private fun downloadSegmentLoop(
+        task: DownloadTask,
+        url: String,
+        seg: Segment,
+        tmpFile: File,
+        sampler: SpeedSampler,
+        run: ActiveRun,
+        autoRescue: Boolean
+    ) {
+        var retries = 0
+        val maxRetries = 6
+        while (!seg.isDone && !run.cancelFlag.get()) {
+            seg.state = if (retries > 0) SegmentState.RESCUING else SegmentState.ACTIVE
+            val rangeEnd = seg.end
+            val req = buildRequest(url, task)
+                .header("Range", "bytes=${seg.current}-$rangeEnd")
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful && resp.code != 206) {
+                        throw IllegalStateException("HTTP ${resp.code}")
+                    }
+                    val body = resp.body ?: throw IllegalStateException("Empty body")
+                    val stream = body.byteStream()
+                    val buf = ByteArray(32 * 1024)
+                    RandomAccessFile(tmpFile, "rw").use { raf ->
+                        raf.seek(seg.current)
+                        var lastReadCheck = System.currentTimeMillis()
+                        while (!seg.isDone && !run.cancelFlag.get()) {
+                            val allowed = (seg.end - seg.current + 1L).coerceAtMost(buf.size.toLong()).toInt()
+                            if (allowed <= 0) break
+                            val n = stream.read(buf, 0, allowed)
+                            if (n == -1) break
+                            if (n > 0) {
+                                raf.write(buf, 0, n)
+                                seg.current += n.toLong()
+                                seg.lastProgressMs = System.currentTimeMillis()
+                                seg.state = SegmentState.ACTIVE
+                                sampler.record(n.toLong())
+                                retries = 0
+                                lastReadCheck = seg.lastProgressMs
+                            } else if (autoRescue && System.currentTimeMillis() - lastReadCheck > 4500L) {
+                                throw IllegalStateException("Slow segment stall")
+                            }
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                if (run.cancelFlag.get() || seg.isDone) return
+                retries++
+                if (retries > maxRetries) throw e
+                seg.state = SegmentState.RESCUING
+                Thread.sleep((350L * retries).coerceAtMost(2500L))
+            }
+        }
+    }
+
+    private fun downloadSingleStream(
+        ctx: Context,
+        task: DownloadTask,
+        url: String,
+        fileName: String,
+        mimeType: String,
+        knownTotal: Long,
+        tmpFile: File,
+        run: ActiveRun,
+        onComplete: (DownloadTask) -> Unit
+    ) {
+        val sampler = SpeedSampler(1000L)
+        val req = buildRequest(url, task).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            val body = resp.body ?: throw IllegalStateException("Empty body")
+            val total = if (knownTotal > 0L) knownTotal else body.contentLength()
+            val stream = body.byteStream()
+            val buf = ByteArray(32 * 1024)
+            var downloaded = 0L
+            var lastUiPush = 0L
+
+            tmpFile.outputStream().use { out ->
+                while (!run.cancelFlag.get()) {
+                    val n = stream.read(buf)
+                    if (n == -1) break
+                    if (n > 0) {
+                        out.write(buf, 0, n)
+                        downloaded += n.toLong()
+                        sampler.record(n.toLong())
+
+                        val now = System.currentTimeMillis()
+                        val speed = sampler.speedBytesPerSec(now)
+                        val eta = if (total > 0L && speed > 100.0) ((total - downloaded) / speed).toLong() else -1L
+                        val seg = listOf(
+                            SegmentSnapshot(
+                                0, 0L, downloaded, (total.takeIf { it > 0L } ?: (downloaded + 1L)) - 1L,
+                                SegmentState.ACTIVE
+                            )
+                        )
+                        DownloadStore.updateTelemetry(task.id, downloaded, total, speed, eta, 1, seg)
+                        if (now - lastUiPush >= 350L) {
+                            lastUiPush = now
+                            DownloadStore.updateTask(task.id, persist = false) {
+                                it.copy(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    speedBytesPerSec = speed,
+                                    etaSeconds = eta,
+                                    activeConnections = 1,
+                                    segments = seg
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (run.cancelFlag.get()) return
+            val savedUri = exportToDownloads(ctx, tmpFile, fileName, mimeType)
+            runCatching { workDir(ctx, task.id).deleteRecursively() }
+
+            val finalTotal = downloaded.coerceAtLeast(total)
+            var finishedTask: DownloadTask? = null
+            DownloadStore.updateTask(task.id) {
+                val updated = it.copy(
+                    downloadedBytes = finalTotal,
+                    totalBytes = finalTotal,
+                    speedBytesPerSec = 0.0,
+                    etaSeconds = 0L,
+                    activeConnections = 0,
+                    savedUri = savedUri,
+                    state = DownloadState.COMPLETED,
+                    completedAt = System.currentTimeMillis()
+                )
+                finishedTask = updated
+                updated
+            }
+            finishedTask?.let(onComplete)
+        }
+    }
+
+    private data class ProbeResult(
+        val finalUrl: String,
+        val totalBytes: Long,
+        val supportsRange: Boolean,
+        val suggestedFileName: String,
+        val mimeType: String,
+        val isHtmlError: Boolean,
+        val httpCode: Int
+    )
+
+    private fun probeUrl(task: DownloadTask): ProbeResult {
+        // Try GET Range: bytes=0-0 directly as many servers disallow HEAD or omit Accept-Ranges on HEAD
+        val req = buildRequest(task.url, task)
+            .header("Range", "bytes=0-0")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val finalUrl = resp.request.url.toString()
+            val code = resp.code
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            val cd = resp.header("Content-Disposition").orEmpty()
+            val acceptRanges = resp.header("Accept-Ranges").orEmpty().lowercase()
+            val contentRange = resp.header("Content-Range").orEmpty()
+
+            val total = parseTotalFromHeaders(contentRange, resp.header("Content-Length"), code)
+            val supportsRange = code == 206 || acceptRanges.contains("bytes")
+            val fileName = extractFileName(cd, finalUrl, ct, task.fileName)
+            val mime = ct.substringBefore(';').trim().ifBlank { guessMimeFromName(fileName) }
+
+            val isHtml = ct.contains("text/html") && !fileName.endsWith(".html", true) && !fileName.endsWith(".htm", true)
+            return ProbeResult(finalUrl, total, supportsRange, fileName, mime, isHtml, code)
+        }
+    }
+
+    private fun parseTotalFromHeaders(contentRange: String, contentLength: String?, code: Int): Long {
+        // Content-Range: bytes 0-0/123456
+        val slash = contentRange.lastIndexOf('/')
+        if (slash != -1) {
+            val totalStr = contentRange.substring(slash + 1).trim()
+            totalStr.toLongOrNull()?.let { if (it > 0L) return it }
+        }
+        if (code == 200) {
+            contentLength?.trim()?.toLongOrNull()?.let { if (it > 0L) return it }
+        }
+        return -1L
+    }
+
+    private fun extractFileName(cd: String, url: String, contentType: String, fallback: String): String {
+        // filename*=UTF-8''...
+        Regex("filename\\*=(?:UTF-8''|utf-8'')([^;\\r\\n]+)").find(cd)?.groupValues?.get(1)?.let { encoded ->
+            runCatching { URLDecoder.decode(encoded.trim('"', ' '), "UTF-8") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return sanitizeName(it) }
+        }
+        Regex("filename=\"?([^\";\\r\\n]+)\"?").find(cd)?.groupValues?.get(1)?.let { raw ->
+            if (raw.isNotBlank()) return sanitizeName(raw.trim())
+        }
+        val pathSeg = runCatching { Uri.parse(url).lastPathSegment }.getOrNull().orEmpty()
+        if (pathSeg.isNotBlank() && pathSeg.contains('.')) {
+            return sanitizeName(pathSeg)
+        }
+        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(contentType.substringBefore(';').trim())
+        if (!ext.isNullOrBlank() && !fallback.contains('.')) {
+            return sanitizeName("$fallback.$ext")
+        }
+        return sanitizeName(fallback)
+    }
+
+    private fun sanitizeName(name: String): String {
+        return name.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "download_${System.currentTimeMillis()}" }
+    }
+
+    private fun guessMimeFromName(name: String): String {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    private fun buildRequest(url: String, task: DownloadTask): Request.Builder {
+        val ua = task.userAgent.ifBlank { DEFAULT_UA }
+        return Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .apply {
+                if (task.cookie.isNotBlank()) header("Cookie", task.cookie)
+                if (task.referer.isNotBlank()) header("Referer", task.referer)
+            }
+    }
+
+    private fun calculateSegmentCount(totalBytes: Long, wantThreads: Int): Int {
+        val maxBySize = (totalBytes / MIN_INITIAL_SEG_BYTES).toInt().coerceAtLeast(1)
+        return wantThreads.coerceAtMost(maxBySize).coerceIn(1, 32)
+    }
+
+    private fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SDM")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Gagal membuat file di Downloads")
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(src).use { input ->
+                    input.copyTo(out, 256 * 1024)
+                }
+            } ?: throw IllegalStateException("Gagal menulis ke Downloads")
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return uri.toString()
+        } else {
+            @Suppress("DEPRECATION")
+            val dlDir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SDM").apply { mkdirs() }
+            var dest = File(dlDir, fileName)
+            var idx = 1
+            val base = fileName.substringBeforeLast('.', fileName)
+            val ext = fileName.substringAfterLast('.', "")
+            while (dest.exists()) {
+                val candidate = if (ext.isNotEmpty() && base != fileName) "${base}_($idx).$ext" else "${fileName}_($idx)"
+                dest = File(dlDir, candidate)
+                idx++
+            }
+            src.copyTo(dest, overwrite = true)
+            return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", dest).toString()
+        }
+    }
+
+    private data class SavedMeta(val url: String, val totalBytes: Long, val segments: MutableList<Segment>)
+
+    private fun saveMeta(dir: File, finalUrl: String, total: Long, segments: List<Segment>) {
+        runCatching {
+            val arr = JSONArray()
+            synchronized(segments) {
+                for (s in segments) {
+                    arr.put(JSONObject().put("id", s.id).put("s", s.start).put("c", s.current).put("e", s.end))
+                }
+            }
+            val obj = JSONObject().put("url", finalUrl).put("total", total).put("segs", arr)
+            val tmp = File(dir, "state.meta.tmp")
+            tmp.writeText(obj.toString())
+            tmp.renameTo(metaFile(dir))
+        }
+    }
+
+    private fun loadMeta(dir: File): SavedMeta? {
+        val f = metaFile(dir)
+        if (!f.exists()) return null
+        return runCatching {
+            val o = JSONObject(f.readText())
+            val url = o.getString("url")
+            val total = o.getLong("total")
+            val arr = o.getJSONArray("segs")
+            val list = mutableListOf<Segment>()
+            for (i in 0 until arr.length()) {
+                val j = arr.getJSONObject(i)
+                val c = j.getLong("c")
+                val e = j.getLong("e")
+                list += Segment(
+                    id = j.getInt("id"),
+                    start = j.getLong("s"),
+                    current = c,
+                    end = e,
+                    state = if (c > e) SegmentState.DONE else SegmentState.WAITING
+                )
+            }
+            if (total <= 0L || list.isEmpty()) null else SavedMeta(url, total, list)
+        }.getOrNull()
+    }
+
+    private class AtomicReferenceCompat<T>(@Volatile private var value: T) {
+        fun get(): T = value
+        fun set(v: T) { value = v }
+    }
+}

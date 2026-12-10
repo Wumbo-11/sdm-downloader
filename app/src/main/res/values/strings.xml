@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SDM</string>
+    <string name="accessibility_service_label">SDM Smart Link Catcher</string>
+    <string name="accessibility_service_desc">Mendeteksi link unduhan yang disalin atau diklik di browser untuk langsung memunculkan Floating SDM.</string>
+    <string name="tile_label">Tangkap Link SDM</string>
+</resources>

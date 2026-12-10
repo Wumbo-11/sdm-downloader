@@ -1,0 +1,278 @@
+package dev.wumbo.sdm.service
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import dev.wumbo.sdm.R
+import dev.wumbo.sdm.SdmApp
+import dev.wumbo.sdm.data.DownloadState
+import dev.wumbo.sdm.data.DownloadStore
+import dev.wumbo.sdm.data.DownloadTask
+import dev.wumbo.sdm.data.Formatters
+import dev.wumbo.sdm.engine.IdmEngine
+import dev.wumbo.sdm.overlay.FloatingOverlayManager
+import dev.wumbo.sdm.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+class DownloadService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var overlayManager: FloatingOverlayManager
+    private var tickerJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        overlayManager = FloatingOverlayManager(this)
+        startForegroundSafe(buildNotification(emptyList()))
+
+        scope.launch {
+            DownloadStore.overlayVisible.collect { visible ->
+                if (visible) overlayManager.show() else overlayManager.hide()
+            }
+        }
+
+        // Periodic notification update + auto-stop when idle & overlay hidden
+        tickerJob = scope.launch {
+            combine(DownloadStore.tasks, DownloadStore.overlayVisible) { tasks, overlay ->
+                tasks to overlay
+            }.collect { (tasks, overlay) ->
+                val running = tasks.filter {
+                    it.state == DownloadState.RUNNING ||
+                        it.state == DownloadState.CONNECTING ||
+                        it.state == DownloadState.QUEUED
+                }
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIF_ID, buildNotification(running))
+                if (running.isEmpty() && !overlay) {
+                    delay(1200)
+                    val stillRunning = DownloadStore.tasks.value.any {
+                        it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
+                    }
+                    if (!stillRunning && !DownloadStore.overlayVisible.value) {
+                        stopSelf()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_ENQUEUE -> {
+                val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+                val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
+                val referer = intent.getStringExtra(EXTRA_REFERER).orEmpty()
+                val ua = intent.getStringExtra(EXTRA_UA).orEmpty()
+                val showFloating = intent.getBooleanExtra(EXTRA_SHOW_FLOATING, true)
+                if (url.isNotBlank()) {
+                    val guessedName = Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() } ?: "download"
+                    val task = DownloadStore.createTask(url, guessedName, cookie, referer, ua)
+                    if (showFloating) {
+                        DownloadStore.showOverlay(task.id, minimized = false)
+                    }
+                    IdmEngine.start(this, task.id) { done ->
+                        notifyCompleted(done)
+                    }
+                }
+            }
+            ACTION_PAUSE -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                if (id != -1L) IdmEngine.pause(id)
+            }
+            ACTION_RESUME -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                if (id != -1L) {
+                    IdmEngine.start(this, id) { done -> notifyCompleted(done) }
+                }
+            }
+            ACTION_CANCEL -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                if (id != -1L) IdmEngine.cancelAndDiscard(this, id)
+            }
+            ACTION_SHOW_OVERLAY -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, -1L).takeIf { it != -1L }
+                DownloadStore.showOverlay(id, minimized = false)
+            }
+            ACTION_UPDATE_COOKIE -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, -1L)
+                val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
+                val ua = intent.getStringExtra(EXTRA_UA).orEmpty()
+                if (id != -1L) {
+                    DownloadStore.updateTask(id) {
+                        it.copy(cookie = cookie, userAgent = ua, needsCookie = false, error = "")
+                    }
+                    IdmEngine.start(this, id) { done -> notifyCompleted(done) }
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun startForegroundSafe(notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+    }
+
+    private fun buildNotification(running: List<DownloadTask>): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val showOverlayIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, DownloadService::class.java).setAction(ACTION_SHOW_OVERLAY),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val title = when {
+            running.isEmpty() -> "SDM Siap"
+            running.size == 1 -> running.first().fileName
+            else -> "${running.size} unduhan aktif"
+        }
+        val text = if (running.isEmpty()) {
+            "Tap untuk membuka SDM"
+        } else {
+            val totalSpeed = running.sumOf { it.speedBytesPerSec }
+            val first = running.first()
+            val pct = (first.progressFraction * 100f).toInt()
+            "${Formatters.formatSpeedExact(totalSpeed)} • $pct%"
+        }
+
+        return NotificationCompat.Builder(this, SdmApp.CHANNEL_DOWNLOADS)
+            .setSmallIcon(R.drawable.ic_sdm_tile)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(running.isNotEmpty())
+            .addAction(R.drawable.ic_sdm_tile, "Tampilkan Floating", showOverlayIntent)
+            .build()
+    }
+
+    private fun notifyCompleted(task: DownloadTask) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val openIntent = PendingIntent.getActivity(
+            this,
+            task.id.toInt(),
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val n = NotificationCompat.Builder(this, SdmApp.CHANNEL_COMPLETED)
+            .setSmallIcon(R.drawable.ic_sdm_tile)
+            .setContentTitle("Unduhan Selesai")
+            .setContentText("${task.fileName} (${Formatters.formatBytesExact(task.totalBytes)})")
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(task.id.toInt(), n)
+    }
+
+    override fun onDestroy() {
+        overlayManager.hide()
+        tickerJob?.cancel()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val NOTIF_ID = 1001
+        const val ACTION_ENQUEUE = "dev.wumbo.sdm.ENQUEUE"
+        const val ACTION_PAUSE = "dev.wumbo.sdm.PAUSE"
+        const val ACTION_RESUME = "dev.wumbo.sdm.RESUME"
+        const val ACTION_CANCEL = "dev.wumbo.sdm.CANCEL"
+        const val ACTION_SHOW_OVERLAY = "dev.wumbo.sdm.SHOW_OVERLAY"
+        const val ACTION_UPDATE_COOKIE = "dev.wumbo.sdm.UPDATE_COOKIE"
+
+        const val EXTRA_URL = "url"
+        const val EXTRA_COOKIE = "cookie"
+        const val EXTRA_REFERER = "referer"
+        const val EXTRA_UA = "ua"
+        const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_SHOW_FLOATING = "show_floating"
+
+        fun enqueue(
+            ctx: Context,
+            url: String,
+            cookie: String = "",
+            referer: String = "",
+            ua: String = "",
+            showFloating: Boolean = true
+        ) {
+            val i = Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_ENQUEUE
+                putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_COOKIE, cookie)
+                putExtra(EXTRA_REFERER, referer)
+                putExtra(EXTRA_UA, ua)
+                putExtra(EXTRA_SHOW_FLOATING, showFloating)
+            }
+            startServiceCompat(ctx, i)
+        }
+
+        fun pause(ctx: Context, taskId: Long) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_PAUSE
+                putExtra(EXTRA_TASK_ID, taskId)
+            })
+        }
+
+        fun resume(ctx: Context, taskId: Long) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_RESUME
+                putExtra(EXTRA_TASK_ID, taskId)
+            })
+        }
+
+        fun cancel(ctx: Context, taskId: Long) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_CANCEL
+                putExtra(EXTRA_TASK_ID, taskId)
+            })
+        }
+
+        fun showOverlay(ctx: Context, taskId: Long? = null) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_SHOW_OVERLAY
+                if (taskId != null) putExtra(EXTRA_TASK_ID, taskId)
+            })
+        }
+
+        fun updateCookieAndRetry(ctx: Context, taskId: Long, cookie: String, ua: String) {
+            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
+                action = ACTION_UPDATE_COOKIE
+                putExtra(EXTRA_TASK_ID, taskId)
+                putExtra(EXTRA_COOKIE, cookie)
+                putExtra(EXTRA_UA, ua)
+            })
+        }
+
+        private fun startServiceCompat(ctx: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+        }
+    }
+}
