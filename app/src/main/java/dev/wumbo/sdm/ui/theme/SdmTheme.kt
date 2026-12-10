@@ -4,17 +4,21 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import dev.wumbo.sdm.data.PaletteStyle
 import dev.wumbo.sdm.data.SdmPrefs
@@ -150,7 +154,12 @@ fun SdmTheme(content: @Composable () -> Unit) {
 
     MaterialTheme(
         colorScheme = scheme,
-        shapes = ExpressiveShapes,
-        content = content
-    )
+        shapes = ExpressiveShapes
+    ) {
+        CompositionLocalProvider(LocalContentColor provides scheme.onSurface) {
+            ProvideTextStyle(value = TextStyle(color = scheme.onSurface)) {
+                content()
+            }
+        }
+    }
 }

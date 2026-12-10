@@ -8,8 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -20,57 +18,36 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.Minimize
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -88,10 +65,7 @@ import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.Formatters
-import dev.wumbo.sdm.data.SdmPrefs
-import dev.wumbo.sdm.service.DownloadService
-import dev.wumbo.sdm.ui.CookieGrabberActivity
-import dev.wumbo.sdm.ui.components.MultiSegmentBar
+import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.components.rememberLiveTelemetry
 import dev.wumbo.sdm.ui.theme.SdmTheme
 import kotlin.math.roundToInt
@@ -114,7 +88,6 @@ class FloatingOverlayManager(private val ctx: Context) {
         if (mainView != null) return
 
         val dm = ctx.resources.displayMetrics
-        val screenW = dm.widthPixels
         val screenH = dm.heightPixels
 
         // 1. Bottom drag-to-dismiss target window (non-touchable overlay)
@@ -147,10 +120,10 @@ class FloatingOverlayManager(private val ctx: Context) {
         dismissView = dView
         dismissOwner = dOwner
 
-        // 2. Main floating window (centered ¼ screen by default)
+        // 2. Main floating window (full width edge-to-edge when expanded, centered)
         val mOwner = OverlayLifecycleOwner().also { it.onCreate(); it.onStart(); it.onResume() }
         val mParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -169,17 +142,31 @@ class FloatingOverlayManager(private val ctx: Context) {
             setViewTreeViewModelStoreOwner(mOwner)
             setContent {
                 SdmTheme {
-                    FloatingOverlayContent(
-                        screenWidthPx = screenW,
+                    FloatingOverlayRoot(
+                        onModeChange = { minimized, focusable ->
+                            val p = mainParams ?: return@FloatingOverlayRoot
+                            val targetW = if (minimized) WindowManager.LayoutParams.WRAP_CONTENT else WindowManager.LayoutParams.MATCH_PARENT
+                            val targetFlags = if (focusable && !minimized) {
+                                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                            } else {
+                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            }
+                            if (p.width != targetW || p.flags != targetFlags) {
+                                p.width = targetW
+                                p.flags = targetFlags
+                                if (!minimized) p.x = 0
+                                runCatching { wm.updateViewLayout(this, p) }
+                            }
+                        },
                         onDragStart = { isDraggingState.value = true },
                         onDragDelta = { dx, dy, rawY ->
-                            val p = mainParams ?: return@FloatingOverlayContent
-                            p.x += dx.roundToInt()
+                            val p = mainParams ?: return@FloatingOverlayRoot
+                            if (p.width == WindowManager.LayoutParams.WRAP_CONTENT) {
+                                p.x += dx.roundToInt()
+                            }
                             p.y += dy.roundToInt()
                             runCatching { wm.updateViewLayout(this, p) }
-                            // Check if near bottom dismiss zone
-                            val thresholdY = screenH * 0.78f
-                            isHoveringDismissState.value = rawY > thresholdY
+                            isHoveringDismissState.value = rawY > screenH * 0.78f
                         },
                         onDragEnd = {
                             val shouldDismiss = isHoveringDismissState.value
@@ -190,7 +177,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                             }
                         },
                         onResetCenter = {
-                            val p = mainParams ?: return@FloatingOverlayContent
+                            val p = mainParams ?: return@FloatingOverlayRoot
                             p.x = 0
                             p.y = 0
                             runCatching { wm.updateViewLayout(this, p) }
@@ -260,14 +247,15 @@ private fun DismissZoneOverlay(visible: Boolean, hovering: Boolean) {
             exit = fadeOut() + scaleOut()
         ) {
             val scale by animateFloatAsState(
-                targetValue = if (hovering) 1.25f else 1.0f,
+                targetValue = if (hovering) 1.22f else 1.0f,
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                 label = "dismissScale"
             )
             Surface(
                 modifier = Modifier.scale(scale),
                 shape = CircleShape,
-                color = if (hovering) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = if (hovering) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                contentColor = if (hovering) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 8.dp,
                 shadowElevation = 10.dp
             ) {
@@ -293,331 +281,83 @@ private fun DismissZoneOverlay(visible: Boolean, hovering: Boolean) {
 }
 
 @Composable
-private fun FloatingOverlayContent(
-    screenWidthPx: Int,
+private fun FloatingOverlayRoot(
+    onModeChange: (minimized: Boolean, focusable: Boolean) -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit,
     onResetCenter: () -> Unit
 ) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
     val tasks by DownloadStore.tasks.collectAsState()
     val minimized by DownloadStore.overlayMinimized.collectAsState()
-    val selectedId by DownloadStore.selectedOverlayTaskId.collectAsState()
-    val settings by SdmPrefs.settings.collectAsState()
+    val focusableState = remember { mutableStateOf(false) }
 
-    val activeOrRecent = remember(tasks) {
-        val active = tasks.filter {
-            it.state == DownloadState.RUNNING ||
-                it.state == DownloadState.CONNECTING ||
-                it.state == DownloadState.QUEUED ||
-                it.state == DownloadState.PAUSED
-        }
-        active.ifEmpty { tasks.take(5) }
+    LaunchedEffect(minimized, focusableState.value) {
+        onModeChange(minimized, focusableState.value)
     }
-
-    val currentTask = remember(activeOrRecent, selectedId) {
-        activeOrRecent.firstOrNull { it.id == selectedId } ?: activeOrRecent.firstOrNull()
-    }
-
-    if (currentTask == null) {
-        DownloadStore.hideOverlay()
-        return
-    }
-
-    val live = rememberLiveTelemetry(currentTask)
 
     if (minimized) {
-        FloatingPill(
-            task = currentTask,
-            speed = live.speedBytesPerSec,
-            progress = live.smoothProgress,
-            onExpand = {
-                DownloadStore.setOverlayMinimized(false)
-                onResetCenter()
-            },
+        val primaryTask = remember(tasks) {
+            tasks.firstOrNull {
+                it.state == DownloadState.RUNNING ||
+                    it.state == DownloadState.CONNECTING ||
+                    it.state == DownloadState.QUEUED
+            } ?: tasks.firstOrNull()
+        }
+        if (primaryTask != null) {
+            FloatingPill(
+                task = primaryTask,
+                onExpand = {
+                    DownloadStore.setOverlayMinimized(false)
+                    onResetCenter()
+                },
+                onDragStart = onDragStart,
+                onDragDelta = onDragDelta,
+                onDragEnd = onDragEnd
+            )
+        } else {
+            Surface(
+                modifier = Modifier.clickable {
+                    DownloadStore.setOverlayMinimized(false)
+                    onResetCenter()
+                },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text("SDM", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            }
+        }
+    } else {
+        SdmFloatingCard(
+            showOverlayControls = true,
+            onMinimize = { DownloadStore.setOverlayMinimized(true) },
+            onClose = { DownloadStore.hideOverlay() },
+            onRequestFocusable = { needFocus -> focusableState.value = needFocus },
             onDragStart = onDragStart,
             onDragDelta = onDragDelta,
             onDragEnd = onDragEnd
         )
-    } else {
-        val baseWidthDp = with(density) { (screenWidthPx * 0.88f / density.density).dp }
-        val scaledWidth = (baseWidthDp * settings.floatingScale).coerceIn(250.dp, 420.dp)
-
-        Surface(
-            modifier = Modifier
-                .width(scaledWidth)
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { onDragStart() },
-                        onDragEnd = { onDragEnd() },
-                        onDragCancel = { onDragEnd() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            val rawY = change.position.y + (ctx.resources.displayMetrics.heightPixels / 2f)
-                            onDragDelta(dragAmount.x, dragAmount.y, rawY)
-                        }
-                    )
-                },
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
-            tonalElevation = 10.dp,
-            shadowElevation = 16.dp
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                // Header bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Bolt,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "SDM IDM",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "${live.activeConnections.coerceAtLeast(if (currentTask.state == DownloadState.RUNNING) 1 else 0)}T",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.weight(1f))
-
-                    IconButton(
-                        onClick = { DownloadStore.setOverlayMinimized(true) },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.Minimize, contentDescription = "Perkecil", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(
-                        onClick = { DownloadStore.hideOverlay() },
-                        modifier = Modifier.size(30.dp)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                // Multi-task switcher chips if > 1
-                if (activeOrRecent.size > 1) {
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        activeOrRecent.forEach { t ->
-                            val selected = t.id == currentTask.id
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable { DownloadStore.selectOverlayTask(t.id) }
-                            ) {
-                                Text(
-                                    text = t.fileName.take(18),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Filename + Host
-                Text(
-                    text = currentTask.fileName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = runCatching { Uri.parse(currentTask.finalUrl).host ?: currentTask.url }.getOrDefault(currentTask.url),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Spacer(Modifier.height(10.dp))
-
-                // Overall Smooth Progress Bar (60-120fps)
-                LinearProgressIndicator(
-                    progress = { live.smoothProgress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(50))
-                )
-
-                Spacer(Modifier.height(5.dp))
-
-                // IDM Multi-Segment Booster Bar (60-120fps GPU Canvas)
-                MultiSegmentBar(
-                    segments = live.segments,
-                    totalBytes = live.totalBytes,
-                    overallProgress = live.smoothProgress,
-                    isRunning = currentTask.state == DownloadState.RUNNING,
-                    height = 12.dp
-                )
-
-                Spacer(Modifier.height(8.dp))
-
-                // Speed, Percentage, Size & ETA readout
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = when (currentTask.state) {
-                            DownloadState.COMPLETED -> "Selesai!"
-                            DownloadState.PAUSED -> "Dijeda"
-                            DownloadState.FAILED -> "Gagal"
-                            DownloadState.CONNECTING -> "Menghubungkan..."
-                            else -> Formatters.formatSpeedExact(live.speedBytesPerSec)
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (currentTask.state == DownloadState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.weight(1f))
-                    val pct = (live.smoothProgress * 100f).coerceIn(0f, 100f)
-                    Text(
-                        text = String.format(java.util.Locale.US, "%.1f%%", pct),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${Formatters.formatBytesExact(live.downloadedBytes)} / ${Formatters.formatBytesExact(live.totalBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        text = "ETA: ${Formatters.formatEta(live.etaSeconds)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (currentTask.error.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = currentTask.error,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Spacer(Modifier.height(10.dp))
-
-                // Action Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    when (currentTask.state) {
-                        DownloadState.RUNNING, DownloadState.CONNECTING, DownloadState.QUEUED -> {
-                            Button(
-                                onClick = { DownloadService.pause(ctx, currentTask.id) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Jeda")
-                            }
-                        }
-                        DownloadState.PAUSED, DownloadState.FAILED -> {
-                            Button(
-                                onClick = { DownloadService.resume(ctx, currentTask.id) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (currentTask.state == DownloadState.FAILED) "Ulangi" else "Lanjut")
-                            }
-                            if (currentTask.needsCookie) {
-                                FilledTonalIconButton(
-                                    onClick = {
-                                        CookieGrabberActivity.launch(ctx, currentTask.url, currentTask.id)
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Cookie, contentDescription = "Ambil Cookie")
-                                }
-                            }
-                        }
-                        DownloadState.COMPLETED -> {
-                            Button(
-                                onClick = { openDownloadedFile(ctx, currentTask) },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A))
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Buka File")
-                            }
-                        }
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = { DownloadService.cancel(ctx, currentTask.id) }
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Batalkan")
-                    }
-                }
-            }
-        }
     }
 }
 
 @Composable
 private fun FloatingPill(
     task: DownloadTask,
-    speed: Double,
-    progress: Float,
     onExpand: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val ctx = LocalContext.current
+    val live = rememberLiveTelemetry(task)
+
     Surface(
         modifier = Modifier
             .pointerInput(Unit) {
@@ -635,6 +375,7 @@ private fun FloatingPill(
             .clickable { onExpand() },
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         tonalElevation = 8.dp,
         shadowElevation = 12.dp
     ) {
@@ -649,9 +390,9 @@ private fun FloatingPill(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
             )
-            val pct = (progress * 100f).coerceIn(0f, 100f).roundToInt()
+            val pct = (live.smoothProgress * 100f).coerceIn(0f, 100f).roundToInt()
             Text(
-                text = if (task.state == DownloadState.COMPLETED) "100% ✓" else "$pct% • ${Formatters.formatSpeedExact(speed)}",
+                text = if (task.state == DownloadState.COMPLETED) "100% ✓" else "$pct% • ${Formatters.formatSpeedExact(live.speedBytesPerSec)}",
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
