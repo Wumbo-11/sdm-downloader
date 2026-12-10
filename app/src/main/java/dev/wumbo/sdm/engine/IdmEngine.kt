@@ -77,6 +77,7 @@ object IdmEngine {
         @Volatile var end: Long,
         @Volatile var state: SegmentState = SegmentState.WAITING,
         @Volatile var lastProgressMs: Long = System.currentTimeMillis(),
+        val startedMs: Long = System.currentTimeMillis(),
         val segSampler: SpeedSampler = SpeedSampler(1500L),
         @Volatile var rescueRequested: Boolean = false
     ) {
@@ -96,6 +97,7 @@ object IdmEngine {
     private fun partFile(dir: File): File = File(dir, "part.tmp")
 
     fun pause(taskId: Long) {
+        Aria2Engine.pause(taskId)
         activeRuns.remove(taskId)?.let { run ->
             run.cancelFlag.set(true)
             runCatching { run.pool?.shutdownNow() }
@@ -108,6 +110,7 @@ object IdmEngine {
     }
 
     fun cancelAndDiscard(ctx: Context, taskId: Long) {
+        Aria2Engine.cancelAndDiscard(ctx, taskId)
         pause(taskId)
         thread { runCatching { workDir(ctx, taskId).deleteRecursively() } }
         DownloadStore.removeTask(taskId)
@@ -118,6 +121,9 @@ object IdmEngine {
         taskId: Long,
         onComplete: (DownloadTask) -> Unit = {}
     ) {
+        if (Aria2Engine.isAvailable(ctx) && Aria2Engine.start(ctx, taskId, onComplete)) {
+            return
+        }
         if (activeRuns.containsKey(taskId)) return
         val task = DownloadStore.getTask(taskId) ?: return
         val run = ActiveRun()
@@ -297,13 +303,13 @@ object IdmEngine {
                 if (now - lastMetaSave >= 1500L) {
                     lastMetaSave = now
                     saveMeta(dir, probe.finalUrl, total, segments)
-                    // Relative slow-segment rescue (IDM PC style): recycle segments crawling <15% of average speed
+                    // Relative slow-segment rescue (IDM PC style) with 10s startup grace period
                     if (autoRescue && conns > 1 && speed > 150_000.0) {
                         val avgSegSpeed = speed / conns.toDouble()
                         for (s in segments) {
-                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 256L * 1024L) {
+                            if (!s.isDone && s.state == SegmentState.ACTIVE && s.remaining > 256L * 1024L && (now - s.startedMs > 10_000L)) {
                                 val segSpd = s.segSampler.speedBytesPerSec(now)
-                                if (now - s.lastProgressMs > 3500L || (segSpd < avgSegSpeed * 0.15 && segSpd > 0.0)) {
+                                if (now - s.lastProgressMs > 5000L || (segSpd < avgSegSpeed * 0.15 && segSpd > 0.0)) {
                                     s.rescueRequested = true
                                 }
                             }
@@ -606,7 +612,7 @@ object IdmEngine {
         }
     }
 
-    private data class ProbeResult(
+    internal data class ProbeResult(
         val finalUrl: String,
         val totalBytes: Long,
         val supportsRange: Boolean,
@@ -616,7 +622,7 @@ object IdmEngine {
         val httpCode: Int
     )
 
-    private fun probeUrl(task: DownloadTask): ProbeResult {
+    internal fun probeUrl(task: DownloadTask): ProbeResult {
         // Try GET Range: bytes=0-0 directly as many servers disallow HEAD or omit Accept-Ranges on HEAD
         val req = buildRequest(task.url, task)
             .header("Range", "bytes=0-0")
@@ -702,7 +708,18 @@ object IdmEngine {
         return wantThreads.coerceAtMost(smartCap).coerceAtMost(maxBySize).coerceIn(1, 32)
     }
 
-    private fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {
+    internal fun isHtmlFile(file: File): Boolean {
+        if (!file.exists() || file.length() < 12L) return false
+        return runCatching {
+            val head = ByteArray(256)
+            val n = FileInputStream(file).use { it.read(head) }
+            if (n <= 0) return false
+            val s = String(head, 0, n).trimStart().lowercase()
+            s.startsWith("<!doctype html") || s.startsWith("<html") || s.startsWith("<head")
+        }.getOrDefault(false)
+    }
+
+    internal fun exportToDownloads(ctx: Context, src: File, fileName: String, mimeType: String): String {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
