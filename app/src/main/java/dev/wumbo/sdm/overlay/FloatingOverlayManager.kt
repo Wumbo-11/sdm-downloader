@@ -18,8 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -159,14 +162,15 @@ class FloatingOverlayManager(private val ctx: Context) {
                             }
                         },
                         onDragStart = { isDraggingState.value = true },
-                        onDragDelta = { dx, dy, rawY ->
+                        onDragDelta = { dx, dy, localY ->
                             val p = mainParams ?: return@FloatingOverlayRoot
                             if (p.width == WindowManager.LayoutParams.WRAP_CONTENT) {
                                 p.x += dx.roundToInt()
                             }
                             p.y += dy.roundToInt()
                             runCatching { wm.updateViewLayout(this, p) }
-                            isHoveringDismissState.value = rawY > screenH * 0.78f
+                            val approxScreenY = (screenH / 2f) + p.y + localY
+                            isHoveringDismissState.value = approxScreenY > screenH * 0.78f
                         },
                         onDragEnd = {
                             val shouldDismiss = isHoveringDismissState.value
@@ -304,36 +308,16 @@ private fun FloatingOverlayRoot(
                     it.state == DownloadState.QUEUED
             } ?: tasks.firstOrNull()
         }
-        if (primaryTask != null) {
-            FloatingPill(
-                task = primaryTask,
-                onExpand = {
-                    DownloadStore.setOverlayMinimized(false)
-                    onResetCenter()
-                },
-                onDragStart = onDragStart,
-                onDragDelta = onDragDelta,
-                onDragEnd = onDragEnd
-            )
-        } else {
-            Surface(
-                modifier = Modifier.clickable {
-                    DownloadStore.setOverlayMinimized(false)
-                    onResetCenter()
-                },
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text("SDM", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
-            }
-        }
+        FloatingPill(
+            task = primaryTask,
+            onExpand = {
+                DownloadStore.setOverlayMinimized(false)
+                onResetCenter()
+            },
+            onDragStart = onDragStart,
+            onDragDelta = onDragDelta,
+            onDragEnd = onDragEnd
+        )
     } else {
         SdmFloatingCard(
             showOverlayControls = true,
@@ -349,17 +333,17 @@ private fun FloatingOverlayRoot(
 
 @Composable
 private fun FloatingPill(
-    task: DownloadTask,
+    task: DownloadTask?,
     onExpand: () -> Unit,
     onDragStart: () -> Unit,
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val ctx = LocalContext.current
-    val live = rememberLiveTelemetry(task)
+    val live = task?.let { rememberLiveTelemetry(it) }
 
     Surface(
         modifier = Modifier
+            .clip(RoundedCornerShape(50))
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { onDragStart() },
@@ -367,20 +351,23 @@ private fun FloatingPill(
                     onDragCancel = { onDragEnd() },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        val rawY = change.position.y + (ctx.resources.displayMetrics.heightPixels / 2f)
-                        onDragDelta(dragAmount.x, dragAmount.y, rawY)
+                        onDragDelta(dragAmount.x, dragAmount.y, change.position.y)
                     }
                 )
             }
-            .clickable { onExpand() },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onExpand() },
         shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+        tonalElevation = 6.dp,
+        shadowElevation = 10.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -390,12 +377,19 @@ private fun FloatingPill(
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
             )
-            val pct = (live.smoothProgress * 100f).coerceIn(0f, 100f).roundToInt()
+            val label = when {
+                task == null || live == null -> "SDM"
+                task.state == DownloadState.COMPLETED -> "100% ✓"
+                else -> {
+                    val pct = (live.smoothProgress * 100f).coerceIn(0f, 100f).roundToInt()
+                    "$pct% • ${Formatters.formatSpeedExact(live.speedBytesPerSec)}"
+                }
+            }
             Text(
-                text = if (task.state == DownloadState.COMPLETED) "100% ✓" else "$pct% • ${Formatters.formatSpeedExact(live.speedBytesPerSec)}",
+                text = label,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }

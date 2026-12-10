@@ -129,16 +129,28 @@ private val ExpressiveShapes = Shapes(
 )
 
 @Composable
+fun isSdmDarkTheme(): Boolean {
+    val settings by SdmPrefs.settings.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    return when (settings.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.DARK, ThemeMode.AMOLED -> true
+        ThemeMode.LIGHT -> false
+    }
+}
+
+@Composable
 fun SdmTheme(content: @Composable () -> Unit) {
     val settings by SdmPrefs.settings.collectAsState()
     val systemDark = isSystemInDarkTheme()
+    val isAmoled = settings.themeMode == ThemeMode.AMOLED
     val dark = when (settings.themeMode) {
         ThemeMode.SYSTEM -> systemDark
-        ThemeMode.DARK -> true
+        ThemeMode.DARK, ThemeMode.AMOLED -> true
         ThemeMode.LIGHT -> false
     }
     val ctx = LocalContext.current
-    val scheme: ColorScheme = when (settings.paletteStyle) {
+    val baseScheme: ColorScheme = when (settings.paletteStyle) {
         PaletteStyle.EXPRESSIVE_DYNAMIC -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (dark) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
@@ -150,6 +162,21 @@ fun SdmTheme(content: @Composable () -> Unit) {
         PaletteStyle.SUNSET_CORAL -> if (dark) SunsetDark else SunsetLight
         PaletteStyle.CYBER_VIOLET -> if (dark) VioletDark else VioletLight
         PaletteStyle.IDM_CLASSIC -> if (dark) IdmDark else IdmLight
+    }
+
+    val scheme = if (isAmoled) {
+        baseScheme.copy(
+            background = Color.Black,
+            surface = Color.Black,
+            surfaceVariant = Color(0xFF141414),
+            surfaceContainer = Color(0xFF0A0A0A),
+            surfaceContainerLow = Color.Black,
+            surfaceContainerHigh = Color(0xFF161616),
+            onSurface = Color.White,
+            onBackground = Color.White
+        )
+    } else {
+        baseScheme
     }
 
     MaterialTheme(

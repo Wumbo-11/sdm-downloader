@@ -7,9 +7,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class ThemeMode(val label: String) {
-    SYSTEM("Ikuti Sistem"),
+    SYSTEM("Sistem"),
     LIGHT("Terang"),
-    DARK("Gelap")
+    DARK("Gelap"),
+    AMOLED("AMOLED")
 }
 
 enum class PaletteStyle(val label: String) {
@@ -26,6 +27,8 @@ enum class BackgroundStyle(val label: String) {
     OCEAN_WAVES("Ombak Samudra"),
     MOON_RAIN("Hujan Bulan"),
     AURORA("Aurora"),
+    SAKURA_BREEZE("Sakura"),
+    SUNSET_GLOW("Senja"),
     CYBER_GRID("Cyber Grid")
 }
 

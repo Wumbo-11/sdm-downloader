@@ -183,8 +183,7 @@ fun SdmFloatingCard(
                             onDragCancel = { onDragEnd() },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                val rawY = change.position.y + (ctx.resources.displayMetrics.heightPixels / 2f)
-                                onDragDelta(dragAmount.x, dragAmount.y, rawY)
+                                onDragDelta(dragAmount.x, dragAmount.y, change.position.y)
                             }
                         )
                     },
@@ -773,7 +772,10 @@ private fun CompactSettingsList(ctx: Context) {
                 )
 
                 Text("Tema", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ThemeMode.entries.forEach { mode ->
                         FilterChip(
                             selected = settings.themeMode == mode,
