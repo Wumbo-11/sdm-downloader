@@ -69,6 +69,7 @@ import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.SdmPrefs
+import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.ui.components.SdmFloatingCard
 import dev.wumbo.sdm.ui.components.rememberLiveTelemetry
 import dev.wumbo.sdm.ui.theme.SdmTheme
@@ -250,6 +251,7 @@ class FloatingOverlayManager(private val ctx: Context) {
 
 @Composable
 private fun DismissZoneOverlay(visible: Boolean, hovering: Boolean) {
+    val s = rememberSdmStrings()
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
@@ -283,7 +285,7 @@ private fun DismissZoneOverlay(visible: Boolean, hovering: Boolean) {
                         tint = if (hovering) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (hovering) "Lepas untuk tutup" else "Seret ke sini untuk tutup",
+                        text = if (hovering) s.dragDismissRelease else s.dragDismissHint,
                         style = MaterialTheme.typography.labelLarge,
                         color = if (hovering) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurface
                     )

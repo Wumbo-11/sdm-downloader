@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.wumbo.sdm.capture.LinkCatcher
 import dev.wumbo.sdm.capture.SdmAccessibilityService
+import dev.wumbo.sdm.data.AppLanguage
 import dev.wumbo.sdm.data.BackgroundStyle
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
@@ -85,7 +86,9 @@ import dev.wumbo.sdm.data.DownloadTask
 import dev.wumbo.sdm.data.Formatters
 import dev.wumbo.sdm.data.PaletteStyle
 import dev.wumbo.sdm.data.SdmPrefs
+import dev.wumbo.sdm.data.SdmStrings
 import dev.wumbo.sdm.data.ThemeMode
+import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.CookieGrabberActivity
@@ -107,6 +110,7 @@ fun SdmFloatingCard(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by SdmPrefs.settings.collectAsState()
+    val s = rememberSdmStrings()
     val tasks by DownloadStore.tasks.collectAsState()
     val pagerState = rememberPagerState(pageCount = { 3 })
     var showAddBar by remember { mutableStateOf(false) }
@@ -217,7 +221,7 @@ fun SdmFloatingCard(
 
                 Spacer(Modifier.width(6.dp))
 
-                val tabNames = listOf("Unduh", "Selesai", "Setelan")
+                val tabNames = listOf(s.tabDownloads, s.tabCompleted, s.tabSettings)
                 Row(
                     modifier = Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -284,6 +288,7 @@ fun SdmFloatingCard(
             // Inline Add URL Bar
             AnimatedVisibility(visible = showAddBar) {
                 InlineAddUrlBar(
+                    s = s,
                     onAdd = { url ->
                         showAddBar = false
                         DownloadService.enqueue(ctx, url, showFloating = Settings.canDrawOverlays(ctx))
@@ -303,9 +308,9 @@ fun SdmFloatingCard(
                     .height(animatedPagerHeight)
             ) { page ->
                 when (page) {
-                    0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, onShowAdd = { showAddBar = true })
-                    1 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx)
-                    2 -> CompactSettingsList(ctx = ctx)
+                    0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
+                    1 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
+                    2 -> CompactSettingsList(ctx = ctx, s = s)
                 }
             }
         }
@@ -314,7 +319,7 @@ fun SdmFloatingCard(
 }
 
 @Composable
-private fun InlineAddUrlBar(onAdd: (String) -> Unit) {
+private fun InlineAddUrlBar(s: SdmStrings, onAdd: (String) -> Unit) {
     val ctx = LocalContext.current
     var url by remember { mutableStateOf("") }
 
@@ -326,7 +331,7 @@ private fun InlineAddUrlBar(onAdd: (String) -> Unit) {
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                placeholder = { Text("Tempel link https://...", style = MaterialTheme.typography.bodySmall) },
+                placeholder = { Text(s.addLinkHint, style = MaterialTheme.typography.bodySmall) },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp)
@@ -335,21 +340,21 @@ private fun InlineAddUrlBar(onAdd: (String) -> Unit) {
                 onClick = {
                     val clip = LinkCatcher.readClipboardUrl(ctx)
                     if (clip != null) url = clip
-                    else Toast.makeText(ctx, "Clipboard kosong / bukan URL", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(ctx, s.pasteEmpty, Toast.LENGTH_SHORT).show()
                 }
             ) {
-                Icon(Icons.Rounded.ContentPaste, contentDescription = "Tempel", tint = MaterialTheme.colorScheme.primary)
+                Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste", tint = MaterialTheme.colorScheme.primary)
             }
             Button(
                 onClick = {
                     val valid = LinkCatcher.extractUrl(url)
                     if (valid != null) onAdd(valid)
-                    else Toast.makeText(ctx, "URL tidak valid", Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(ctx, s.invalidUrl, Toast.LENGTH_SHORT).show()
                 },
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
-                Text("Unduh", style = MaterialTheme.typography.labelMedium)
+                Text(s.downloadBtn, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
@@ -359,6 +364,7 @@ private fun InlineAddUrlBar(onAdd: (String) -> Unit) {
 private fun ActiveDownloadsList(
     activeTasks: List<DownloadTask>,
     ctx: Context,
+    s: SdmStrings,
     onShowAdd: () -> Unit
 ) {
     if (activeTasks.isEmpty()) {
@@ -377,13 +383,13 @@ private fun ActiveDownloadsList(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Siap menangkap unduhan",
+                    s.readyTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    "Copy link dari Chrome atau tap + di kanan atas",
+                    s.readySubtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -395,7 +401,7 @@ private fun ActiveDownloadsList(
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Tambah Link", style = MaterialTheme.typography.labelMedium)
+                    Text(s.addLinkBtn, style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -407,13 +413,13 @@ private fun ActiveDownloadsList(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items(activeTasks, key = { it.id }) { task ->
-            DownloadItemCard(task = task, ctx = ctx)
+            DownloadItemCard(task = task, ctx = ctx, s = s)
         }
     }
 }
 
 @Composable
-private fun DownloadItemCard(task: DownloadTask, ctx: Context) {
+private fun DownloadItemCard(task: DownloadTask, ctx: Context, s: SdmStrings) {
     val live = rememberLiveTelemetry(task)
 
     Surface(
@@ -484,9 +490,9 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context) {
                     ) {
                         Text(
                             text = when (task.state) {
-                                DownloadState.PAUSED -> "Dijeda"
-                                DownloadState.FAILED -> "Gagal"
-                                DownloadState.CONNECTING -> "Menghubungkan..."
+                                DownloadState.PAUSED -> s.paused
+                                DownloadState.FAILED -> s.failed
+                                DownloadState.CONNECTING -> s.connecting
                                 else -> Formatters.formatSpeedExact(live.speedBytesPerSec)
                             },
                             style = MaterialTheme.typography.labelLarge,
@@ -555,17 +561,17 @@ private fun DownloadItemCard(task: DownloadTask, ctx: Context) {
 }
 
 @Composable
-private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context) {
-    var filter by remember { mutableStateOf("Semua") }
-    val filters = listOf("Semua", "Video", "APK", "Arsip", "Dokumen")
-    val filtered = remember(completedTasks, filter) {
+private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context, s: SdmStrings) {
+    var filterIdx by remember { mutableStateOf(0) }
+    val filters = listOf(s.filterAll, s.filterVideo, s.filterApk, s.filterArchive, s.filterDocs)
+    val filtered = remember(completedTasks, filterIdx) {
         completedTasks.filter { t ->
             val n = t.fileName.lowercase()
-            when (filter) {
-                "Video" -> n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov")
-                "APK" -> n.endsWith(".apk") || n.endsWith(".apks") || n.endsWith(".xapk")
-                "Arsip" -> n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar.gz")
-                "Dokumen" -> n.endsWith(".pdf") || n.endsWith(".doc") || n.endsWith(".docx") || n.endsWith(".txt")
+            when (filterIdx) {
+                1 -> n.endsWith(".mp4") || n.endsWith(".mkv") || n.endsWith(".webm") || n.endsWith(".mov")
+                2 -> n.endsWith(".apk") || n.endsWith(".apks") || n.endsWith(".xapk")
+                3 -> n.endsWith(".zip") || n.endsWith(".rar") || n.endsWith(".7z") || n.endsWith(".tar.gz")
+                4 -> n.endsWith(".pdf") || n.endsWith(".doc") || n.endsWith(".docx") || n.endsWith(".txt")
                 else -> true
             }
         }
@@ -578,10 +584,10 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            filters.forEach { f ->
+            filters.forEachIndexed { idx, f ->
                 FilterChip(
-                    selected = filter == f,
-                    onClick = { filter = f },
+                    selected = filterIdx == idx,
+                    onClick = { filterIdx = idx },
                     label = { Text(f, style = MaterialTheme.typography.labelSmall) }
                 )
             }
@@ -595,7 +601,7 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context)
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "Belum ada hasil unduhan",
+                    s.completedEmpty,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -669,7 +675,7 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context)
 }
 
 @Composable
-private fun CompactSettingsList(ctx: Context) {
+private fun CompactSettingsList(ctx: Context, s: SdmStrings) {
     val settings by SdmPrefs.settings.collectAsState()
     val hasOverlay = Settings.canDrawOverlays(ctx)
     val hasAccessibility = SdmAccessibilityService.isRunning
@@ -680,6 +686,26 @@ private fun CompactSettingsList(ctx: Context) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Language quick switcher
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(s.languageLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = settings.language == lang,
+                            onClick = { SdmPrefs.update { it.copy(language = lang) } },
+                            label = { Text(lang.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+        }
+
         // Permissions quick row
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -689,9 +715,9 @@ private fun CompactSettingsList(ctx: Context) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Izin Floating Overlay", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(s.overlayPermTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            if (hasOverlay) "Aktif" else "Wajib agar bisa melayang di atas Chrome",
+                            if (hasOverlay) s.overlayPermActive else s.overlayPermNeeded,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (hasOverlay) Color(0xFF16A34A) else MaterialTheme.colorScheme.error
                         )
@@ -704,14 +730,14 @@ private fun CompactSettingsList(ctx: Context) {
                             )
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text(if (hasOverlay) "Atur" else "Izinkan", style = MaterialTheme.typography.labelSmall) }
+                    ) { Text(if (hasOverlay) s.manageBtn else s.allowBtn, style = MaterialTheme.typography.labelSmall) }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Auto-Catch Chrome", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(s.autoCatchTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            if (hasAccessibility) "Aktif menangkap copy link" else "Aktifkan Accessibility untuk auto-popup",
+                            if (hasAccessibility) s.autoCatchActive else s.autoCatchSubtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -721,7 +747,7 @@ private fun CompactSettingsList(ctx: Context) {
                             ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text(if (hasAccessibility) "Aktif" else "Buka", style = MaterialTheme.typography.labelSmall) }
+                    ) { Text(if (hasAccessibility) s.activeBtn else s.openBtn, style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }
@@ -734,7 +760,7 @@ private fun CompactSettingsList(ctx: Context) {
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    "Koneksi Paralel IDM: ${settings.threads} Thread",
+                    "${s.parallelConns}: ${settings.threads} Thread",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -745,11 +771,11 @@ private fun CompactSettingsList(ctx: Context) {
                     steps = 6
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Slow-Segment Rescue", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    Text(s.slowRescue, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                     Switch(checked = settings.autoRescue, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoRescue = v) } })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text("Auto-Catch Clipboard", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                    Text(s.autoCatchClipboard, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
                     Switch(checked = settings.autoCatchClipboard, onCheckedChange = { v -> SdmPrefs.update { it.copy(autoCatchClipboard = v) } })
                 }
             }
@@ -763,7 +789,7 @@ private fun CompactSettingsList(ctx: Context) {
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "Ukuran Tinggi Floating: ${(settings.floatingScale * 100).roundToInt()}%",
+                    "${s.floatingHeight}: ${(settings.floatingScale * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -774,7 +800,7 @@ private fun CompactSettingsList(ctx: Context) {
                 )
 
                 Text(
-                    "Opasitas Floating: ${(settings.overlayOpacity * 100).roundToInt()}%",
+                    "${s.floatingOpacity}: ${(settings.overlayOpacity * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
@@ -784,7 +810,7 @@ private fun CompactSettingsList(ctx: Context) {
                     valueRange = 0.35f..1.0f
                 )
 
-                Text("Tema", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(s.themeLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -793,12 +819,12 @@ private fun CompactSettingsList(ctx: Context) {
                         FilterChip(
                             selected = settings.themeMode == mode,
                             onClick = { SdmPrefs.update { it.copy(themeMode = mode) } },
-                            label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                            label = { Text(s.themeLabel(mode), style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }
 
-                Text("Palet Warna", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(s.paletteLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -812,7 +838,7 @@ private fun CompactSettingsList(ctx: Context) {
                     }
                 }
 
-                Text("Latar Belakang Smooth", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                Text(s.bgLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -821,7 +847,7 @@ private fun CompactSettingsList(ctx: Context) {
                         FilterChip(
                             selected = settings.backgroundStyle == bg,
                             onClick = { SdmPrefs.update { it.copy(backgroundStyle = bg) } },
-                            label = { Text(bg.label, style = MaterialTheme.typography.labelSmall) }
+                            label = { Text(s.bgLabel(bg), style = MaterialTheme.typography.labelSmall) }
                         )
                     }
                 }

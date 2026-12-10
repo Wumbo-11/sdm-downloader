@@ -6,6 +6,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class AppLanguage(val label: String) {
+    ID("Indonesia"),
+    EN("English")
+}
+
 enum class ThemeMode(val label: String) {
     SYSTEM("Sistem"),
     LIGHT("Terang"),
@@ -33,6 +38,7 @@ enum class BackgroundStyle(val label: String) {
 }
 
 data class SdmSettings(
+    val language: AppLanguage = AppLanguage.ID,
     val threads: Int = 16,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val paletteStyle: PaletteStyle = PaletteStyle.EXPRESSIVE_DYNAMIC,
@@ -59,6 +65,9 @@ object SdmPrefs {
 
     private fun load(): SdmSettings {
         return SdmSettings(
+            language = runCatching {
+                AppLanguage.valueOf(prefs.getString("language", AppLanguage.ID.name)!!)
+            }.getOrDefault(AppLanguage.ID),
             threads = prefs.getInt("threads", 16).coerceIn(4, 32),
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.SYSTEM.name)!!)
@@ -82,6 +91,7 @@ object SdmPrefs {
         val next = transform(_settings.value)
         _settings.value = next
         prefs.edit()
+            .putString("language", next.language.name)
             .putInt("threads", next.threads)
             .putString("theme_mode", next.themeMode.name)
             .putString("palette_style", next.paletteStyle.name)

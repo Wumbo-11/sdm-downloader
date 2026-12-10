@@ -1,0 +1,199 @@
+package dev.wumbo.sdm.data
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+
+data class SdmStrings(
+    val tabDownloads: String,
+    val tabCompleted: String,
+    val tabSettings: String,
+    val addLinkHint: String,
+    val pasteEmpty: String,
+    val invalidUrl: String,
+    val downloadBtn: String,
+    val readyTitle: String,
+    val readySubtitle: String,
+    val addLinkBtn: String,
+    val paused: String,
+    val failed: String,
+    val connecting: String,
+    val completedEmpty: String,
+    val filterAll: String,
+    val filterVideo: String,
+    val filterApk: String,
+    val filterArchive: String,
+    val filterDocs: String,
+    val overlayPermTitle: String,
+    val overlayPermActive: String,
+    val overlayPermNeeded: String,
+    val manageBtn: String,
+    val allowBtn: String,
+    val autoCatchTitle: String,
+    val autoCatchActive: String,
+    val autoCatchSubtitle: String,
+    val activeBtn: String,
+    val openBtn: String,
+    val parallelConns: String,
+    val slowRescue: String,
+    val autoCatchClipboard: String,
+    val floatingHeight: String,
+    val floatingOpacity: String,
+    val languageLabel: String,
+    val themeLabel: String,
+    val paletteLabel: String,
+    val bgLabel: String,
+    val dragDismissHint: String,
+    val dragDismissRelease: String,
+    val themeSystem: String,
+    val themeLight: String,
+    val themeDark: String,
+    val themeAmoled: String,
+    val bgNone: String,
+    val bgStarryDunes: String,
+    val bgOceanWaves: String,
+    val bgMoonRain: String,
+    val bgAurora: String,
+    val bgSakura: String,
+    val bgSunset: String,
+    val bgCyberGrid: String
+) {
+    fun themeLabel(mode: ThemeMode): String = when (mode) {
+        ThemeMode.SYSTEM -> themeSystem
+        ThemeMode.LIGHT -> themeLight
+        ThemeMode.DARK -> themeDark
+        ThemeMode.AMOLED -> themeAmoled
+    }
+
+    fun bgLabel(bg: BackgroundStyle): String = when (bg) {
+        BackgroundStyle.NONE -> bgNone
+        BackgroundStyle.STARRY_DUNES -> bgStarryDunes
+        BackgroundStyle.OCEAN_WAVES -> bgOceanWaves
+        BackgroundStyle.MOON_RAIN -> bgMoonRain
+        BackgroundStyle.AURORA -> bgAurora
+        BackgroundStyle.SAKURA_BREEZE -> bgSakura
+        BackgroundStyle.SUNSET_GLOW -> bgSunset
+        BackgroundStyle.CYBER_GRID -> bgCyberGrid
+    }
+}
+
+private val IdStrings = SdmStrings(
+    tabDownloads = "Unduh",
+    tabCompleted = "Selesai",
+    tabSettings = "Setelan",
+    addLinkHint = "Tempel link https://...",
+    pasteEmpty = "Clipboard kosong / bukan URL",
+    invalidUrl = "URL tidak valid",
+    downloadBtn = "Unduh",
+    readyTitle = "Siap menangkap unduhan",
+    readySubtitle = "Copy link dari Chrome atau tap + di kanan atas",
+    addLinkBtn = "Tambah Link",
+    paused = "Dijeda",
+    failed = "Gagal",
+    connecting = "Menghubungkan...",
+    completedEmpty = "Belum ada hasil unduhan",
+    filterAll = "Semua",
+    filterVideo = "Video",
+    filterApk = "APK",
+    filterArchive = "Arsip",
+    filterDocs = "Dokumen",
+    overlayPermTitle = "Izin Floating Overlay",
+    overlayPermActive = "Aktif",
+    overlayPermNeeded = "Wajib agar bisa melayang di atas Chrome",
+    manageBtn = "Atur",
+    allowBtn = "Izinkan",
+    autoCatchTitle = "Auto-Catch Chrome",
+    autoCatchActive = "Aktif menangkap copy link",
+    autoCatchSubtitle = "Aktifkan Accessibility untuk auto-popup",
+    activeBtn = "Aktif",
+    openBtn = "Buka",
+    parallelConns = "Koneksi Paralel",
+    slowRescue = "Slow-Segment Rescue",
+    autoCatchClipboard = "Auto-Catch Clipboard",
+    floatingHeight = "Ukuran Tinggi Floating",
+    floatingOpacity = "Opasitas Floating",
+    languageLabel = "Bahasa",
+    themeLabel = "Tema",
+    paletteLabel = "Palet Warna",
+    bgLabel = "Latar Belakang Smooth",
+    dragDismissHint = "Seret ke sini untuk tutup",
+    dragDismissRelease = "Lepas untuk tutup",
+    themeSystem = "Sistem",
+    themeLight = "Terang",
+    themeDark = "Gelap",
+    themeAmoled = "AMOLED",
+    bgNone = "Polos",
+    bgStarryDunes = "Bintang & Bukit",
+    bgOceanWaves = "Ombak Samudra",
+    bgMoonRain = "Hujan Bulan",
+    bgAurora = "Aurora",
+    bgSakura = "Sakura",
+    bgSunset = "Senja",
+    bgCyberGrid = "Cyber Grid"
+)
+
+private val EnStrings = SdmStrings(
+    tabDownloads = "Downloads",
+    tabCompleted = "Files",
+    tabSettings = "Settings",
+    addLinkHint = "Paste https:// link...",
+    pasteEmpty = "Clipboard is empty / invalid URL",
+    invalidUrl = "Invalid URL",
+    downloadBtn = "Download",
+    readyTitle = "Ready to catch downloads",
+    readySubtitle = "Copy a link from Chrome or tap + at top right",
+    addLinkBtn = "Add Link",
+    paused = "Paused",
+    failed = "Failed",
+    connecting = "Connecting...",
+    completedEmpty = "No completed downloads yet",
+    filterAll = "All",
+    filterVideo = "Video",
+    filterApk = "APK",
+    filterArchive = "Archive",
+    filterDocs = "Docs",
+    overlayPermTitle = "Floating Overlay Permission",
+    overlayPermActive = "Active",
+    overlayPermNeeded = "Required to float over Chrome & browsers",
+    manageBtn = "Manage",
+    allowBtn = "Allow",
+    autoCatchTitle = "Auto-Catch Chrome",
+    autoCatchActive = "Active for copied links",
+    autoCatchSubtitle = "Enable Accessibility for auto-popup",
+    activeBtn = "Active",
+    openBtn = "Open",
+    parallelConns = "Parallel Connections",
+    slowRescue = "Slow-Segment Rescue",
+    autoCatchClipboard = "Auto-Catch Clipboard",
+    floatingHeight = "Floating Height Scale",
+    floatingOpacity = "Floating Opacity",
+    languageLabel = "Language",
+    themeLabel = "Theme",
+    paletteLabel = "Color Palette",
+    bgLabel = "Smooth Background",
+    dragDismissHint = "Drag here to close",
+    dragDismissRelease = "Release to close",
+    themeSystem = "System",
+    themeLight = "Light",
+    themeDark = "Dark",
+    themeAmoled = "AMOLED",
+    bgNone = "Plain",
+    bgStarryDunes = "Starry Dunes",
+    bgOceanWaves = "Ocean Waves",
+    bgMoonRain = "Moon Rain",
+    bgAurora = "Aurora",
+    bgSakura = "Sakura",
+    bgSunset = "Sunset",
+    bgCyberGrid = "Cyber Grid"
+)
+
+fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {
+    AppLanguage.ID -> IdStrings
+    AppLanguage.EN -> EnStrings
+}
+
+@Composable
+fun rememberSdmStrings(): SdmStrings {
+    val settings by SdmPrefs.settings.collectAsState()
+    return stringsFor(settings.language)
+}
