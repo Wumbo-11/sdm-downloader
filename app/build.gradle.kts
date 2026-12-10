@@ -13,7 +13,9 @@ val hasSigning = signing.getProperty("store") != null
 
 android {
     namespace = "dev.wumbo.sdm"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "dev.wumbo.sdm"
