@@ -1,0 +1,437 @@
+package dev.wumbo.sdm.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.wumbo.sdm.capture.AdBlockEngine
+import dev.wumbo.sdm.data.BackgroundStyle
+import dev.wumbo.sdm.data.RadarItem
+import dev.wumbo.sdm.data.RadarStore
+import dev.wumbo.sdm.data.SdmPrefs
+import dev.wumbo.sdm.data.rememberSdmStrings
+import dev.wumbo.sdm.service.DownloadService
+import dev.wumbo.sdm.ui.components.ThemeBackgroundCanvas
+import dev.wumbo.sdm.ui.theme.SdmTheme
+
+/**
+ * Floating translucent Activity hosting the AdBlock + Real-Time Media Sniffer WebView.
+ * Runs in a genuine Activity context so WebView is 100% crash-free across Android 9-15+.
+ */
+class SnifferBrowserActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val initialUrl = intent.getStringExtra(EXTRA_URL)
+            ?.takeIf { it.isNotBlank() }
+            ?: SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" }
+
+        setContent {
+            SdmTheme {
+                SnifferBrowserContent(
+                    initialUrl = initialUrl,
+                    onClose = { finish() }
+                )
+            }
+        }
+    }
+
+    companion object {
+        private const val EXTRA_URL = "url"
+
+        fun launch(ctx: Context, url: String? = null) {
+            val i = Intent(ctx, SnifferBrowserActivity::class.java).apply {
+                if (!url.isNullOrBlank()) putExtra(EXTRA_URL, url)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(i)
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SnifferBrowserContent(
+    initialUrl: String,
+    onClose: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val s = rememberSdmStrings()
+    val settings by SdmPrefs.settings.collectAsState()
+    val radarItems by RadarStore.items.collectAsState()
+
+    var urlInput by remember { mutableStateOf(initialUrl) }
+    var currentPageUrl by remember { mutableStateOf(initialUrl) }
+    var progress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
+    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
+
+    fun navigateTo(raw: String) {
+        val trimmed = raw.trim()
+        val target = when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+            else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
+        }
+        urlInput = target
+        webViewRef?.loadUrl(target)
+    }
+
+    fun triggerDownload(url: String, cookie: String = "", referer: String = "", ua: String = "") {
+        DownloadService.enqueue(
+            ctx,
+            url,
+            cookie = cookie,
+            referer = referer,
+            ua = ua,
+            showFloating = Settings.canDrawOverlays(ctx)
+        )
+        onClose()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.30f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onClose() },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.66f)
+                .padding(horizontal = 6.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { /* consume clicks */ },
+            shape = RoundedCornerShape(24.dp),
+            color = if (hasCustomBg) {
+                MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f))
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = opacity)
+            },
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            tonalElevation = 10.dp,
+            shadowElevation = 18.dp
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (hasCustomBg) {
+                    ThemeBackgroundCanvas(
+                        style = settings.backgroundStyle,
+                        modifier = Modifier.matchParentSize()
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (hasCustomBg) Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = (opacity * 0.72f).coerceIn(0.25f, 0.95f)))
+                            else Modifier
+                        )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Clean Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (radarItems.isNotEmpty()) "SDM ${radarItems.size}" else "SDM",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", modifier = Modifier.size(18.dp))
+                        }
+
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            placeholder = { Text(s.browserUrlHint, style = MaterialTheme.typography.labelSmall) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { navigateTo(urlInput) }),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { navigateTo(urlInput) }
+                        ) {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = "Search",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(8.dp).size(18.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    // Detected Media Strip (only shown when media/torrents are caught)
+                    if (radarItems.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "${s.radarDetected} (${radarItems.size})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = s.clearBtn,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.clickable { RadarStore.clear() }
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    radarItems.forEach { item ->
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f),
+                                            modifier = Modifier.clickable {
+                                                triggerDownload(item.url, item.cookie, item.referer, item.userAgent)
+                                            }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = "${item.sourceLabel}: ${item.title.take(18)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (progress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(3.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+                    }
+
+                    // Clean Embedded WebView (safe in real Activity context)
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    ) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { context ->
+                                WebView(context).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    settings.mediaPlaybackRequiresUserGesture = false
+                                    settings.setSupportMultipleWindows(false)
+                                    settings.javaScriptCanOpenWindowsAutomatically = false
+                                    val ua = settings.userAgentString
+
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            progress = newProgress
+                                        }
+                                    }
+
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val u = request?.url?.toString().orEmpty()
+                                            if (u.startsWith("magnet:", true)) {
+                                                RadarStore.add(RadarItem(u, "Magnet Torrent", "Torrent"))
+                                                triggerDownload(u)
+                                                return true
+                                            }
+                                            if (AdBlockEngine.shouldBlock(u)) return true
+                                            return false
+                                        }
+
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            val u = request?.url?.toString().orEmpty()
+                                            if (AdBlockEngine.shouldBlock(u)) {
+                                                return AdBlockEngine.emptyResponse()
+                                            }
+                                            val lower = u.lowercase()
+                                            val isMedia = lower.contains(".mp4") || lower.contains(".webm") ||
+                                                lower.contains(".mkv") || lower.contains(".mp3") ||
+                                                lower.contains(".m4a") || lower.contains(".apk") ||
+                                                lower.contains(".zip") || lower.contains(".rar") ||
+                                                lower.contains(".7z") || lower.contains(".torrent")
+                                            if (isMedia && u.startsWith("http")) {
+                                                val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                                                val name = Uri.parse(u).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media_file"
+                                                val tag = when {
+                                                    lower.contains(".apk") -> "APK"
+                                                    lower.contains(".torrent") -> "Torrent"
+                                                    lower.contains(".zip") || lower.contains(".rar") || lower.contains(".7z") -> "Archive"
+                                                    lower.contains(".mp3") || lower.contains(".m4a") -> "Audio"
+                                                    else -> "Video"
+                                                }
+                                                RadarStore.add(
+                                                    RadarItem(
+                                                        url = u,
+                                                        title = name,
+                                                        sourceLabel = tag,
+                                                        cookie = cookie,
+                                                        referer = currentPageUrl,
+                                                        userAgent = ua
+                                                    )
+                                                )
+                                            }
+                                            return super.shouldInterceptRequest(view, request)
+                                        }
+
+                                        override fun onPageFinished(view: WebView?, url: String?) {
+                                            if (url != null) {
+                                                currentPageUrl = url
+                                                urlInput = url
+                                            }
+                                            view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                                        }
+                                    }
+
+                                    setDownloadListener { dlUrl, userAgent, _, _, _ ->
+                                        val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                                        triggerDownload(dlUrl, cookie, currentPageUrl, userAgent ?: ua)
+                                    }
+
+                                    loadUrl(initialUrl)
+                                    webViewRef = this
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

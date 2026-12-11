@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import dev.wumbo.sdm.data.DnsMode
 import dev.wumbo.sdm.data.DownloadState
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.DownloadTask
@@ -16,6 +17,7 @@ import dev.wumbo.sdm.data.SegmentSnapshot
 import dev.wumbo.sdm.data.SegmentState
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -25,6 +27,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.RandomAccessFile
+import java.net.InetAddress
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -51,6 +54,47 @@ object IdmEngine {
     private const val MIN_INITIAL_SEG_BYTES = 256L * 1024L
     private const val DEFAULT_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
 
+    private val dohBootstrapClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val customDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val mode = SdmPrefs.settings.value.dnsMode
+            if (mode == DnsMode.SYSTEM) return Dns.SYSTEM.lookup(hostname)
+            val dohUrl = when (mode) {
+                DnsMode.CLOUDFLARE -> "https://1.1.1.1/dns-query?name=$hostname&type=A"
+                DnsMode.GOOGLE -> "https://dns.google/resolve?name=$hostname&type=A"
+                DnsMode.ADGUARD -> "https://dns.adguard-dns.com/resolve?name=$hostname&type=A"
+                DnsMode.SYSTEM -> return Dns.SYSTEM.lookup(hostname)
+            }
+            val resolved = runCatching {
+                val req = Request.Builder()
+                    .url(dohUrl)
+                    .header("Accept", "application/dns-json")
+                    .build()
+                dohBootstrapClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use emptyList<InetAddress>()
+                    val obj = JSONObject(resp.body?.string().orEmpty())
+                    val ans = obj.optJSONArray("Answer") ?: return@use emptyList<InetAddress>()
+                    val out = ArrayList<InetAddress>()
+                    for (i in 0 until ans.length()) {
+                        val item = ans.getJSONObject(i)
+                        if (item.optInt("type") == 1) {
+                            val ip = item.optString("data")
+                            if (ip.isNotBlank()) out += InetAddress.getByName(ip)
+                        }
+                    }
+                    out
+                }
+            }.getOrDefault(emptyList())
+            return resolved.ifEmpty { Dns.SYSTEM.lookup(hostname) }
+        }
+    }
+
     private val client: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 96
@@ -58,6 +102,7 @@ object IdmEngine {
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
+            .dns(customDns)
             // Force HTTP/1.1 so each segment opens a dedicated TCP connection (true IDM-style parallel sockets)
             .protocols(listOf(Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(32, 2, TimeUnit.MINUTES))

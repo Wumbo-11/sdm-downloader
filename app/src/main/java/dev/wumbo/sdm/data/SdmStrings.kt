@@ -61,7 +61,9 @@ data class SdmStrings(
     val radarDetected: String,
     val browserUrlHint: String,
     val adblockActive: String,
-    val clearBtn: String
+    val clearBtn: String,
+    val homepageLabel: String,
+    val dnsLabel: String
 ) {
     fun themeLabel(mode: ThemeMode): String = when (mode) {
         ThemeMode.SYSTEM -> themeSystem
@@ -137,9 +139,11 @@ private val IdStrings = SdmStrings(
     bgCyberGrid = "Cyber Grid",
     radarEmpty = "Putar video atau buka web di bawah—media & torrent otomatis masuk ke sini",
     radarDetected = "Media Terdeteksi",
-    browserUrlHint = "Ketik URL atau cari...",
+    browserUrlHint = "Ketik URL atau cari di Google...",
     adblockActive = "AdBlock Aktif",
-    clearBtn = "Bersihkan"
+    clearBtn = "Bersihkan",
+    homepageLabel = "Halaman Awal Browser",
+    dnsLabel = "DNS (DoH) Pengunduh"
 )
 
 private val EnStrings = SdmStrings(
@@ -197,9 +201,11 @@ private val EnStrings = SdmStrings(
     bgCyberGrid = "Cyber Grid",
     radarEmpty = "Play a video or browse below—media & torrents appear here automatically",
     radarDetected = "Detected Media",
-    browserUrlHint = "Enter URL or search...",
+    browserUrlHint = "Enter URL or search Google...",
     adblockActive = "AdBlock On",
-    clearBtn = "Clear"
+    clearBtn = "Clear",
+    homepageLabel = "Browser Homepage",
+    dnsLabel = "Downloader DNS (DoH)"
 )
 
 fun stringsFor(lang: AppLanguage): SdmStrings = when (lang) {

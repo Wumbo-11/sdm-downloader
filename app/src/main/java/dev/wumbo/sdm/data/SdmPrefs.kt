@@ -37,6 +37,13 @@ enum class BackgroundStyle(val label: String) {
     CYBER_GRID("Cyber Grid")
 }
 
+enum class DnsMode(val label: String) {
+    SYSTEM("Sistem"),
+    CLOUDFLARE("Cloudflare"),
+    GOOGLE("Google"),
+    ADGUARD("AdGuard")
+}
+
 data class SdmSettings(
     val language: AppLanguage = AppLanguage.ID,
     val threads: Int = 16,
@@ -49,7 +56,9 @@ data class SdmSettings(
     val autoRescue: Boolean = true,
     val wifiOnly: Boolean = false,
     val maxConcurrent: Int = 2,
-    val cobaltEndpoint: String = "https://api.cobalt.tools/"
+    val cobaltEndpoint: String = "https://api.cobalt.tools/",
+    val browserHomepage: String = "https://www.google.com",
+    val dnsMode: DnsMode = DnsMode.SYSTEM
 )
 
 object SdmPrefs {
@@ -85,7 +94,11 @@ object SdmPrefs {
             autoRescue = prefs.getBoolean("auto_rescue", true),
             wifiOnly = prefs.getBoolean("wifi_only", false),
             maxConcurrent = prefs.getInt("max_concurrent", 2).coerceIn(1, 4),
-            cobaltEndpoint = prefs.getString("cobalt_endpoint", "https://api.cobalt.tools/") ?: "https://api.cobalt.tools/"
+            cobaltEndpoint = prefs.getString("cobalt_endpoint", "https://api.cobalt.tools/") ?: "https://api.cobalt.tools/",
+            browserHomepage = prefs.getString("browser_homepage", "https://www.google.com") ?: "https://www.google.com",
+            dnsMode = runCatching {
+                DnsMode.valueOf(prefs.getString("dns_mode", DnsMode.SYSTEM.name)!!)
+            }.getOrDefault(DnsMode.SYSTEM)
         )
     }
 
@@ -105,6 +118,8 @@ object SdmPrefs {
             .putBoolean("wifi_only", next.wifiOnly)
             .putInt("max_concurrent", next.maxConcurrent)
             .putString("cobalt_endpoint", next.cobaltEndpoint)
+            .putString("browser_homepage", next.browserHomepage)
+            .putString("dns_mode", next.dnsMode.name)
             .apply()
     }
 }

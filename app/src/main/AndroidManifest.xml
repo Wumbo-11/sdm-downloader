@@ -108,6 +108,15 @@
             android:exported="false"
             android:theme="@style/Theme.SDM" />
 
+        <!-- Floating Sniffer Browser Activity (crash-free WebView host) -->
+        <activity
+            android:name=".ui.SnifferBrowserActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.SDM.Translucent"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".service.DownloadService"
             android:exported="false"
