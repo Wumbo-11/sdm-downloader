@@ -643,4 +643,5 @@ fun EmbeddedSnifferBrowser(
                             }
                         )
                     }
+    }
 }
