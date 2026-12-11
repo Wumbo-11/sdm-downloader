@@ -252,8 +252,8 @@ class FloatingOverlayManager(private val ctx: Context) {
 
         // Post removal/destroy to next frame so Compose finishes any in-flight onClick event safely
         mainHandler.post {
-            mv?.let { runCatching { wm.removeViewImmediate(it) }.onFailure { runCatching { wm.removeView(it) } } }
-            dv?.let { runCatching { wm.removeViewImmediate(it) }.onFailure { runCatching { wm.removeView(it) } } }
+            mv?.let { v -> runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } } }
+            dv?.let { v -> runCatching { wm.removeViewImmediate(v) }.onFailure { runCatching { wm.removeView(v) } } }
             runCatching { mo?.onDestroy() }
             runCatching { doOwner?.onDestroy() }
         }
