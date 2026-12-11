@@ -116,7 +116,7 @@ private fun SnifferBrowserContent(
 ) {
     val ctx = LocalContext.current
     val s = rememberSdmStrings()
-    val settings by SdmPrefs.settings.collectAsState()
+    val sdmSettings by SdmPrefs.settings.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
 
     var urlInput by remember { mutableStateOf(initialUrl) }
@@ -124,8 +124,8 @@ private fun SnifferBrowserContent(
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
-    val hasCustomBg = settings.backgroundStyle != BackgroundStyle.NONE
+    val opacity = sdmSettings.overlayOpacity.coerceIn(0.35f, 1.0f)
+    val hasCustomBg = sdmSettings.backgroundStyle != BackgroundStyle.NONE
 
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
@@ -184,7 +184,7 @@ private fun SnifferBrowserContent(
             Box(modifier = Modifier.fillMaxSize()) {
                 if (hasCustomBg) {
                     ThemeBackgroundCanvas(
-                        style = settings.backgroundStyle,
+                        style = sdmSettings.backgroundStyle,
                         modifier = Modifier.matchParentSize()
                     )
                 }
