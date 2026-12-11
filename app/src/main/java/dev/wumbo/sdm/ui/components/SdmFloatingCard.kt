@@ -683,6 +683,7 @@ private fun CompletedFilesList(completedTasks: List<DownloadTask>, ctx: Context,
                                             putExtra(Intent.EXTRA_STREAM, Uri.parse(task.savedUri))
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                         }
+                                        DownloadStore.setOverlayMinimized(true)
                                         ctx.startActivity(Intent.createChooser(share, "Bagikan file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                     }
                                 },
@@ -755,6 +756,7 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                     }
                     OutlinedButton(
                         onClick = {
+                            DownloadStore.setOverlayMinimized(true)
                             ctx.startActivity(
                                 Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -775,6 +777,7 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
                     }
                     OutlinedButton(
                         onClick = {
+                            DownloadStore.setOverlayMinimized(true)
                             ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)

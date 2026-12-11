@@ -20,8 +20,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -390,16 +397,28 @@ private fun FloatingPill(
     onDragDelta: (Float, Float, Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
-    val settings by SdmPrefs.settings.collectAsState()
-    val live = task?.let { rememberLiveTelemetry(it) }
-    val ringTrack = MaterialTheme.colorScheme.surfaceVariant
-    val ringColor = MaterialTheme.colorScheme.primary
-    val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
+    val isDownloading = task != null && (
+        task.state == DownloadState.RUNNING ||
+            task.state == DownloadState.CONNECTING ||
+            task.state == DownloadState.QUEUED
+        )
 
-    Surface(
+    val sonarTransition = rememberInfiniteTransition(label = "sonar")
+    val sonarProgress by sonarTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sonarWave"
+    )
+
+    val dotGreen = androidx.compose.ui.graphics.Color(0xFF00E676)
+
+    Box(
         modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
+            .size(40.dp)
             .pointerInput(Unit) {
                 detectDragGestures(
                     onDragStart = { onDragStart() },
@@ -415,51 +434,36 @@ private fun FloatingPill(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { onExpand() },
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = opacity),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-        tonalElevation = 6.dp,
-        shadowElevation = 10.dp
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            if (task != null && live != null && (task.state == DownloadState.RUNNING || task.state == DownloadState.CONNECTING || task.state == DownloadState.PAUSED)) {
-                val prog = live.smoothProgress.coerceIn(0f, 1f)
-                Canvas(modifier = Modifier.fillMaxSize().padding(3.5.dp)) {
-                    drawArc(
-                        color = ringTrack,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = prog * 360f,
-                        useCenter = false,
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+        if (isDownloading) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val minR = 6.dp.toPx()
+                val maxR = (size.minDimension / 2f) - 1.dp.toPx()
+                val phases = floatArrayOf(
+                    sonarProgress,
+                    (sonarProgress + 0.333f) % 1f,
+                    (sonarProgress + 0.666f) % 1f
+                )
+                for (t in phases) {
+                    val r = minR + (maxR - minR) * t
+                    val fade = (1f - t) * (1f - t)
+                    drawCircle(
+                        color = dotGreen.copy(alpha = (fade * 0.78f).coerceIn(0f, 1f)),
+                        radius = r,
+                        style = Stroke(width = (2.2.dp.toPx() * (1f - t * 0.5f)).coerceAtLeast(0.8f))
                     )
                 }
-                val pct = (prog * 100f).roundToInt()
-                Text(
-                    text = "$pct%",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            } else {
-                Icon(
-                    Icons.Rounded.Bolt,
-                    contentDescription = "Buka SDM",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(24.dp)
-                )
             }
         }
+
+        Box(
+            modifier = Modifier
+                .size(13.dp)
+                .clip(CircleShape)
+                .background(dotGreen)
+                .padding(2.dp)
+        )
     }
 }
 
@@ -468,6 +472,7 @@ fun openDownloadedFile(ctx: Context, task: DownloadTask) {
         Toast.makeText(ctx, "File belum tersedia", Toast.LENGTH_SHORT).show()
         return
     }
+    DownloadStore.setOverlayMinimized(true)
     runCatching {
         val uri = Uri.parse(task.savedUri)
         val intent = Intent(Intent.ACTION_VIEW).apply {

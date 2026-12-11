@@ -1,17 +1,13 @@
 package dev.wumbo.sdm.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withInfiniteAnimationFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -40,25 +36,18 @@ fun ThemeBackgroundCanvas(
     val isDark = isSdmDarkTheme()
     val isAmoled = settings.themeMode == ThemeMode.AMOLED
 
-    val infinite = rememberInfiniteTransition(label = "bgAnim")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 10000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bgPhase"
-    )
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 6500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "bgDrift"
-    )
+    var elapsedSec by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        var startMs = -1L
+        while (true) {
+            withInfiniteAnimationFrameMillis { ms ->
+                if (startMs < 0L) startMs = ms
+                elapsedSec = (ms - startMs) / 1000f
+            }
+        }
+    }
+    val phase = elapsedSec * 0.62831855f
+    val drift = elapsedSec * 0.15384616f
 
     val particles = remember {
         val rng = Random(42)

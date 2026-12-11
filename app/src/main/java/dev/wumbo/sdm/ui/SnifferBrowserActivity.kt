@@ -3,11 +3,15 @@ package dev.wumbo.sdm.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Message
 import android.provider.Settings
+import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -73,6 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.wumbo.sdm.capture.AdBlockEngine
+import dev.wumbo.sdm.capture.LinkCatcher
+import dev.wumbo.sdm.capture.MediaExtractor
 import dev.wumbo.sdm.data.BackgroundStyle
 import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.RadarItem
@@ -82,6 +88,7 @@ import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.components.ThemeBackgroundCanvas
 import dev.wumbo.sdm.ui.theme.SdmTheme
+import kotlin.math.abs
 
 /**
  * Floating translucent Activity hosting the AdBlock + Real-Time Media Sniffer WebView.
@@ -303,6 +310,8 @@ fun EmbeddedSnifferBrowser(
         wv.settings.userAgentString = if (desktop) desktopUa else mobileUa
         wv.settings.useWideViewPort = true
         wv.settings.loadWithOverviewMode = true
+        wv.settings.textZoom = if (desktop) 78 else 100
+        wv.setInitialScale(if (desktop) 45 else 0)
         wv.reload()
         Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode Mobile", Toast.LENGTH_SHORT).show()
     }
@@ -364,6 +373,22 @@ fun EmbeddedSnifferBrowser(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp)
                         )
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isDesktopMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.clickable {
+                                webViewRef?.let { applyViewportMode(it, !isDesktopMode) }
+                            }
+                        ) {
+                            Text(
+                                text = if (isDesktopMode) "PC" else "HP",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDesktopMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                            )
+                        }
 
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -475,6 +500,9 @@ fun EmbeddedSnifferBrowser(
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
+                                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                                    isNestedScrollingEnabled = false
+                                    overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
                                     settings.databaseEnabled = true
@@ -486,14 +514,14 @@ fun EmbeddedSnifferBrowser(
                                     settings.userAgentString = mobileUa
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     settings.mediaPlaybackRequiresUserGesture = false
-                                    settings.setSupportMultipleWindows(false)
+                                    settings.setSupportMultipleWindows(true)
                                     settings.javaScriptCanOpenWindowsAutomatically = false
                                     runCatching {
                                         CookieManager.getInstance().setAcceptCookie(true)
                                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                     }
 
-                                    // Live pinch-to-zoom + auto switch to Desktop (PC) mode on max zoom-out (and back on zoom-in)
+                                    // Instant vertical scroll + pinch-to-zoom without HorizontalPager stealing touch
                                     val wv = this
                                     val scaleDetector = ScaleGestureDetector(
                                         context,
@@ -513,8 +541,32 @@ fun EmbeddedSnifferBrowser(
                                             }
                                         }
                                     )
+                                    var downX = 0f
+                                    var downY = 0f
                                     setOnTouchListener { _, ev ->
                                         scaleDetector.onTouchEvent(ev)
+                                        when (ev.actionMasked) {
+                                            MotionEvent.ACTION_DOWN -> {
+                                                downX = ev.x
+                                                downY = ev.y
+                                                wv.parent?.requestDisallowInterceptTouchEvent(true)
+                                            }
+                                            MotionEvent.ACTION_MOVE -> {
+                                                if (ev.pointerCount > 1) {
+                                                    wv.parent?.requestDisallowInterceptTouchEvent(true)
+                                                } else {
+                                                    val dx = ev.x - downX
+                                                    val dy = ev.y - downY
+                                                    if (abs(dy) >= abs(dx)) {
+                                                        wv.parent?.requestDisallowInterceptTouchEvent(true)
+                                                    } else {
+                                                        val dir = if (dx > 0f) -1 else 1
+                                                        val canScrollH = wv.canScrollHorizontally(dir)
+                                                        wv.parent?.requestDisallowInterceptTouchEvent(canScrollH)
+                                                    }
+                                                }
+                                            }
+                                        }
                                         false
                                     }
                                     val ua = settings.userAgentString
@@ -522,6 +574,16 @@ fun EmbeddedSnifferBrowser(
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             progress = newProgress
+                                        }
+
+                                        override fun onCreateWindow(
+                                            view: WebView?,
+                                            isDialog: Boolean,
+                                            isUserGesture: Boolean,
+                                            resultMsg: Message?
+                                        ): Boolean {
+                                            // Block all popup/new-window ads
+                                            return false
                                         }
 
                                         override fun onJsAlert(
@@ -585,6 +647,11 @@ fun EmbeddedSnifferBrowser(
                                                 return true
                                             }
                                             if (AdBlockEngine.shouldBlock(u)) return true
+                                            if (LinkCatcher.looksDownloadable(u) && !MediaExtractor.isSocialOrPageHost(u)) {
+                                                val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                                                triggerDownload(u, cookie, currentPageUrl, settings.userAgentString)
+                                                return true
+                                            }
                                             return false
                                         }
 
@@ -597,16 +664,22 @@ fun EmbeddedSnifferBrowser(
                                             val isMedia = lower.contains(".mp4") || lower.contains(".webm") ||
                                                 lower.contains(".mkv") || lower.contains(".mp3") ||
                                                 lower.contains(".m4a") || lower.contains(".apk") ||
+                                                lower.contains(".apks") || lower.contains(".xapk") ||
                                                 lower.contains(".zip") || lower.contains(".rar") ||
-                                                lower.contains(".7z") || lower.contains(".torrent")
+                                                lower.contains(".7z") || lower.contains(".tar.gz") ||
+                                                lower.contains(".pdf") || lower.contains(".iso") ||
+                                                lower.contains(".exe") || lower.contains(".m3u8") ||
+                                                lower.contains(".mpd") || lower.contains(".torrent")
                                             if (isMedia && u.startsWith("http")) {
                                                 val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
                                                 val name = Uri.parse(u).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media_file"
                                                 val tag = when {
-                                                    lower.contains(".apk") -> "APK"
+                                                    lower.contains(".apk") || lower.contains(".apks") || lower.contains(".xapk") -> "APK"
                                                     lower.contains(".torrent") -> "Torrent"
-                                                    lower.contains(".zip") || lower.contains(".rar") || lower.contains(".7z") -> "Archive"
+                                                    lower.contains(".zip") || lower.contains(".rar") || lower.contains(".7z") || lower.contains(".tar.gz") -> "Archive"
                                                     lower.contains(".mp3") || lower.contains(".m4a") -> "Audio"
+                                                    lower.contains(".pdf") -> "PDF"
+                                                    lower.contains(".m3u8") || lower.contains(".mpd") -> "Stream"
                                                     else -> "Video"
                                                 }
                                                 RadarStore.add(
@@ -623,12 +696,22 @@ fun EmbeddedSnifferBrowser(
                                             return super.shouldInterceptRequest(view, request)
                                         }
 
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                            view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                                        }
+
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (url != null) {
                                                 currentPageUrl = url
                                                 urlInput = url
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
+                                            if (isDesktopMode) {
+                                                view?.evaluateJavascript(
+                                                    "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1280, initial-scale=0.35, user-scalable=yes';})();",
+                                                    null
+                                                )
+                                            }
                                         }
                                     }
 
