@@ -1,5 +1,7 @@
 package dev.wumbo.sdm.ui.components
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -7,7 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withInfiniteAnimationFrameMillis
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -40,7 +42,7 @@ fun ThemeBackgroundCanvas(
     LaunchedEffect(Unit) {
         var startMs = -1L
         while (true) {
-            withInfiniteAnimationFrameMillis { ms ->
+            withFrameMillis { ms ->
                 if (startMs < 0L) startMs = ms
                 elapsedSec = (ms - startMs) / 1000f
             }
