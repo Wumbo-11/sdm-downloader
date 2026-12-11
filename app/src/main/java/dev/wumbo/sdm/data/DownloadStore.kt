@@ -27,6 +27,13 @@ object DownloadStore {
     private val _selectedOverlayTaskId = MutableStateFlow<Long?>(null)
     val selectedOverlayTaskId: StateFlow<Long?> = _selectedOverlayTaskId.asStateFlow()
 
+    private val _selectedTabIndex = MutableStateFlow(0)
+    val selectedTabIndex: StateFlow<Int> = _selectedTabIndex.asStateFlow()
+
+    fun selectTab(index: Int) {
+        _selectedTabIndex.value = index.coerceIn(0, 2)
+    }
+
     // High-frequency live telemetry read at 60-120fps by UI without touching disk
     class LiveTelemetry(
         @Volatile var downloadedBytes: Long = 0L,

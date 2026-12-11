@@ -28,6 +28,7 @@ object LinkCatcher {
 
     fun looksDownloadable(url: String): Boolean {
         if (url.startsWith("magnet:", ignoreCase = true)) return true
+        if (url.contains("pixeldrain.com/u/", ignoreCase = true) || url.contains("pixeldrain.com/api/file/", ignoreCase = true)) return true
         return DOWNLOAD_EXT_REGEX.containsMatchIn(url) || MediaExtractor.isSocialOrPageHost(url)
     }
 

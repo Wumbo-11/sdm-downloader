@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
@@ -77,6 +79,7 @@ import dev.wumbo.sdm.ui.theme.SdmTheme
 import kotlin.math.roundToInt
 
 class FloatingOverlayManager(private val ctx: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var activeWm: WindowManager = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var mainView: ComposeView? = null
     private var dismissView: ComposeView? = null
@@ -234,10 +237,11 @@ class FloatingOverlayManager(private val ctx: Context) {
     }
 
     fun hide() {
-        mainView?.let { runCatching { activeWm.removeView(it) } }
-        dismissView?.let { runCatching { activeWm.removeView(it) } }
-        mainOwner?.onDestroy()
-        dismissOwner?.onDestroy()
+        val mv = mainView
+        val dv = dismissView
+        val mo = mainOwner
+        val doOwner = dismissOwner
+        val wm = activeWm
         mainView = null
         dismissView = null
         mainOwner = null
@@ -245,6 +249,14 @@ class FloatingOverlayManager(private val ctx: Context) {
         mainParams = null
         isDraggingState.value = false
         isHoveringDismissState.value = false
+
+        // Post removal/destroy to next frame so Compose finishes any in-flight onClick event safely
+        mainHandler.post {
+            mv?.let { runCatching { wm.removeViewImmediate(it) }.onFailure { runCatching { wm.removeView(it) } } }
+            dv?.let { runCatching { wm.removeViewImmediate(it) }.onFailure { runCatching { wm.removeView(it) } } }
+            runCatching { mo?.onDestroy() }
+            runCatching { doOwner?.onDestroy() }
+        }
     }
 
     private fun overlayType(): Int =

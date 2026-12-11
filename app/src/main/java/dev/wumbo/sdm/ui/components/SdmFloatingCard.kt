@@ -117,8 +117,18 @@ fun SdmFloatingCard(
     val s = rememberSdmStrings()
     val tasks by DownloadStore.tasks.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
-    val pagerState = rememberPagerState(pageCount = { 3 })
+    val desiredTab by DownloadStore.selectedTabIndex.collectAsState()
+    val pagerState = rememberPagerState(initialPage = desiredTab, pageCount = { 3 })
     var showAddBar by remember { mutableStateOf(false) }
+
+    LaunchedEffect(desiredTab) {
+        if (pagerState.currentPage != desiredTab) {
+            pagerState.scrollToPage(desiredTab)
+        }
+    }
+    LaunchedEffect(pagerState.settledPage) {
+        DownloadStore.selectTab(pagerState.settledPage)
+    }
 
     LaunchedEffect(showAddBar) {
         onRequestFocusable(showAddBar)

@@ -138,10 +138,11 @@ object Aria2Engine {
         run: ActiveAria2Run,
         onComplete: (DownloadTask) -> Unit
     ) {
-        val isMagnet = initialTask.url.startsWith("magnet:", ignoreCase = true)
+        val effectiveUrl = normalizeDirectUrl(initialTask.url)
+        val isMagnet = effectiveUrl.startsWith("magnet:", ignoreCase = true)
         val probe = if (isMagnet) {
             IdmEngine.ProbeResult(
-                finalUrl = initialTask.url,
+                finalUrl = effectiveUrl,
                 totalBytes = -1L,
                 supportsRange = true,
                 suggestedFileName = initialTask.fileName.ifBlank { "torrent_${initialTask.id}" },
@@ -150,7 +151,19 @@ object Aria2Engine {
                 httpCode = 200
             )
         } else {
-            IdmEngine.probeUrl(initialTask)
+            // If OkHttp probe fails due to Android 9 SSL CA/clock mismatch or server rejecting Range: 0-0,
+            // fall through directly to aria2 (which has --check-certificate=false)!
+            runCatching { IdmEngine.probeUrl(initialTask.copy(url = effectiveUrl)) }.getOrElse {
+                IdmEngine.ProbeResult(
+                    finalUrl = effectiveUrl,
+                    totalBytes = -1L,
+                    supportsRange = true,
+                    suggestedFileName = initialTask.fileName,
+                    mimeType = initialTask.mimeType,
+                    isHtmlError = false,
+                    httpCode = 200
+                )
+            }
         }
         if (run.cancelFlag.get()) return
 
@@ -221,6 +234,7 @@ object Aria2Engine {
             "--auto-file-renaming=false",
             "--auto-save-interval=3",
             "--check-certificate=false",
+            "--content-disposition-default-utf8=true",
             "--max-tries=5",
             "--retry-wait=1",
             "--connect-timeout=15",
@@ -272,11 +286,12 @@ object Aria2Engine {
             .put("min-split-size", "1M")
             .put("bt-stop-timeout", "120")
             .put("seed-time", "0")
-        if (!isMagnet) {
+        val hasRealName = !isMagnet && resolvedName.contains('.')
+        if (hasRealName) {
             options.put("out", resolvedName)
         }
         val addParams = JSONArray()
-            .put(JSONArray().put(initialTask.url))
+            .put(JSONArray().put(effectiveUrl))
             .put(options)
         val addResp = rpcCall(run.port, run.secret, "aria2.addUri", addParams)
         val gid = addResp?.optString("result").orEmpty()
@@ -322,8 +337,11 @@ object Aria2Engine {
                 val now = System.currentTimeMillis()
                 if (now - lastUiPush >= 400L) {
                     lastUiPush = now
+                    val livePath = statusResp.optJSONArray("files")?.optJSONObject(0)?.optString("path").orEmpty()
+                    val liveName = if (livePath.isNotBlank()) File(livePath).name else ""
                     DownloadStore.updateTask(initialTask.id, persist = false) {
                         it.copy(
+                            fileName = if (liveName.isNotBlank() && (!it.fileName.contains('.') || it.fileName == "download")) liveName else it.fileName,
                             downloadedBytes = completed,
                             totalBytes = total,
                             speedBytesPerSec = speed,
@@ -523,6 +541,15 @@ object Aria2Engine {
             list += SegmentSnapshot(i, bucketStarts[i], cur, bucketEnds[i], segState)
         }
         return list
+    }
+
+    private fun normalizeDirectUrl(url: String): String {
+        // Convert Pixeldrain page URL (pixeldrain.com/u/ID) to direct download API URL
+        val pdMatch = Regex("https?://(?:www\\.)?pixeldrain\\.com/u/([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE).find(url)
+        if (pdMatch != null) {
+            return "https://pixeldrain.com/api/file/${pdMatch.groupValues[1]}?download"
+        }
+        return url
     }
 
     private fun rpcCall(port: Int, secret: String, method: String, params: JSONArray): JSONObject? {

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.provider.Settings
+import android.view.ScaleGestureDetector
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -17,6 +18,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -99,9 +101,18 @@ class SnifferBrowserActivity : ComponentActivity() {
             SdmTheme {
                 SnifferBrowserContent(
                     initialUrl = initialUrl,
-                    onClose = { finish() },
-                    onDownloadStarted = {
+                    onSwitchToTab = { tabIdx ->
+                        DownloadStore.selectTab(tabIdx)
+                        reopenOverlayOnExit = true
+                        finish()
+                    },
+                    onClose = {
                         reopenOverlayOnExit = false
+                        finish()
+                    },
+                    onDownloadStarted = {
+                        DownloadStore.selectTab(0)
+                        reopenOverlayOnExit = true
                         finish()
                     }
                 )
@@ -129,10 +140,11 @@ class SnifferBrowserActivity : ComponentActivity() {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun SnifferBrowserContent(
     initialUrl: String,
+    onSwitchToTab: (Int) -> Unit,
     onClose: () -> Unit,
     onDownloadStarted: () -> Unit
 ) {
@@ -145,7 +157,21 @@ private fun SnifferBrowserContent(
     var currentPageUrl by remember { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf("") }
+    var isDesktopMode by remember { mutableStateOf(false) }
+    var lastModeSwitchMs by remember { mutableStateOf(0L) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+    val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    fun applyViewportMode(wv: WebView, desktop: Boolean) {
+        isDesktopMode = desktop
+        wv.settings.userAgentString = if (desktop) desktopUa else mobileUa
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = true
+        wv.reload()
+        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode Mobile", Toast.LENGTH_SHORT).show()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -230,11 +256,11 @@ private fun SnifferBrowserContent(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Clean Header
+                    // Unified SDM Header (same tabs as main floating card so switching is seamless)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -260,6 +286,43 @@ private fun SnifferBrowserContent(
                             }
                         }
 
+                        val tabNames = listOf(s.tabDownloads, s.tabCompleted, s.tabSettings)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            tabNames.forEachIndexed { idx, label ->
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.clickable { onSwitchToTab(idx) }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    // Compact Address & Search Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         IconButton(
                             onClick = { if (webViewRef?.canGoBack() == true) webViewRef?.goBack() },
                             modifier = Modifier.size(32.dp)
@@ -289,13 +352,6 @@ private fun SnifferBrowserContent(
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(8.dp).size(18.dp)
                             )
-                        }
-
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Tutup", modifier = Modifier.size(18.dp))
                         }
                     }
 
@@ -400,6 +456,10 @@ private fun SnifferBrowserContent(
                                     settings.databaseEnabled = true
                                     settings.useWideViewPort = true
                                     settings.loadWithOverviewMode = true
+                                    settings.setSupportZoom(true)
+                                    settings.builtInZoomControls = true
+                                    settings.displayZoomControls = false
+                                    settings.userAgentString = mobileUa
                                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     settings.mediaPlaybackRequiresUserGesture = false
                                     settings.setSupportMultipleWindows(false)
@@ -407,6 +467,31 @@ private fun SnifferBrowserContent(
                                     runCatching {
                                         CookieManager.getInstance().setAcceptCookie(true)
                                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    }
+
+                                    // Live pinch-to-zoom + auto switch to Desktop (PC) mode on max zoom-out (and back on zoom-in)
+                                    val wv = this
+                                    val scaleDetector = ScaleGestureDetector(
+                                        context,
+                                        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                                val now = System.currentTimeMillis()
+                                                if (now - lastModeSwitchMs < 2200L) return false
+                                                val sf = detector.scaleFactor
+                                                if (sf < 0.88f && !isDesktopMode && !wv.canZoomOut()) {
+                                                    lastModeSwitchMs = now
+                                                    applyViewportMode(wv, desktop = true)
+                                                } else if (sf > 1.22f && isDesktopMode) {
+                                                    lastModeSwitchMs = now
+                                                    applyViewportMode(wv, desktop = false)
+                                                }
+                                                return false
+                                            }
+                                        }
+                                    )
+                                    setOnTouchListener { _, ev ->
+                                        scaleDetector.onTouchEvent(ev)
+                                        false
                                     }
                                     val ua = settings.userAgentString
 
