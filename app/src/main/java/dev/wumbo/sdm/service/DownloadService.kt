@@ -60,7 +60,9 @@ class DownloadService : Service() {
                 if (running.isEmpty() && !overlay) {
                     delay(1200)
                     val stillRunning = DownloadStore.tasks.value.any {
-                        it.state == DownloadState.RUNNING || it.state == DownloadState.CONNECTING
+                        it.state == DownloadState.RUNNING ||
+                            it.state == DownloadState.CONNECTING ||
+                            it.state == DownloadState.QUEUED
                     }
                     if (!stillRunning && !DownloadStore.overlayVisible.value) {
                         stopSelf()
@@ -71,6 +73,14 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Always satisfy startForegroundService() contract on every onStartCommand
+        val activeNow = DownloadStore.tasks.value.filter {
+            it.state == DownloadState.RUNNING ||
+                it.state == DownloadState.CONNECTING ||
+                it.state == DownloadState.QUEUED
+        }
+        startForegroundSafe(buildNotification(activeNow))
+
         when (intent?.action) {
             ACTION_ENQUEUE -> {
                 val url = intent.getStringExtra(EXTRA_URL).orEmpty()
@@ -232,10 +242,7 @@ class DownloadService : Service() {
         }
 
         fun pause(ctx: Context, taskId: Long) {
-            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
-                action = ACTION_PAUSE
-                putExtra(EXTRA_TASK_ID, taskId)
-            })
+            IdmEngine.pause(taskId)
         }
 
         fun resume(ctx: Context, taskId: Long) {
@@ -246,10 +253,7 @@ class DownloadService : Service() {
         }
 
         fun cancel(ctx: Context, taskId: Long) {
-            startServiceCompat(ctx, Intent(ctx, DownloadService::class.java).apply {
-                action = ACTION_CANCEL
-                putExtra(EXTRA_TASK_ID, taskId)
-            })
+            IdmEngine.cancelAndDiscard(ctx, taskId)
         }
 
         fun showOverlay(ctx: Context, taskId: Long? = null) {

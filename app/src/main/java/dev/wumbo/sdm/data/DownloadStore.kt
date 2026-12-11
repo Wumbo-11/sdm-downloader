@@ -27,11 +27,11 @@ object DownloadStore {
     private val _selectedOverlayTaskId = MutableStateFlow<Long?>(null)
     val selectedOverlayTaskId: StateFlow<Long?> = _selectedOverlayTaskId.asStateFlow()
 
-    private val _selectedTabIndex = MutableStateFlow(0)
+    private val _selectedTabIndex = MutableStateFlow(1)
     val selectedTabIndex: StateFlow<Int> = _selectedTabIndex.asStateFlow()
 
     fun selectTab(index: Int) {
-        _selectedTabIndex.value = index.coerceIn(0, 2)
+        _selectedTabIndex.value = index.coerceIn(0, 3)
     }
 
     // High-frequency live telemetry read at 60-120fps by UI without touching disk
@@ -134,7 +134,11 @@ object DownloadStore {
         runCatching {
             val arr = JSONArray()
             for (t in _tasks.value) {
-                val persistedState = if (t.state == DownloadState.RUNNING || t.state == DownloadState.CONNECTING) {
+                val persistedState = if (
+                    t.state == DownloadState.RUNNING ||
+                    t.state == DownloadState.CONNECTING ||
+                    t.state == DownloadState.QUEUED
+                ) {
                     DownloadState.PAUSED
                 } else {
                     t.state
@@ -174,9 +178,18 @@ object DownloadStore {
             val list = mutableListOf<DownloadTask>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
-                val state = runCatching {
+                val rawState = runCatching {
                     DownloadState.valueOf(o.getString("state"))
                 }.getOrDefault(DownloadState.PAUSED)
+                val state = if (
+                    rawState == DownloadState.RUNNING ||
+                    rawState == DownloadState.CONNECTING ||
+                    rawState == DownloadState.QUEUED
+                ) {
+                    DownloadState.PAUSED
+                } else {
+                    rawState
+                }
                 list += DownloadTask(
                     id = o.getLong("id"),
                     url = o.getString("url"),

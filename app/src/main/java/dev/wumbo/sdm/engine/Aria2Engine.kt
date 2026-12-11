@@ -138,7 +138,7 @@ object Aria2Engine {
         run: ActiveAria2Run,
         onComplete: (DownloadTask) -> Unit
     ) {
-        val effectiveUrl = normalizeDirectUrl(initialTask.url)
+        val effectiveUrl = IdmEngine.normalizeDirectUrl(initialTask.url)
         val isMagnet = effectiveUrl.startsWith("magnet:", ignoreCase = true)
         val probe = if (isMagnet) {
             IdmEngine.ProbeResult(
@@ -251,7 +251,10 @@ object Aria2Engine {
             cmd += "--referer=${initialTask.referer}"
         }
 
-        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+        pb.environment()["HOME"] = dir.absolutePath
+        pb.environment()["XDG_STATE_HOME"] = dir.absolutePath
+        val proc = pb.start()
         run.process = proc
 
         // Drain stdout in background so process never blocks on pipe buffer
@@ -541,15 +544,6 @@ object Aria2Engine {
             list += SegmentSnapshot(i, bucketStarts[i], cur, bucketEnds[i], segState)
         }
         return list
-    }
-
-    private fun normalizeDirectUrl(url: String): String {
-        // Convert Pixeldrain page URL (pixeldrain.com/u/ID) to direct download API URL
-        val pdMatch = Regex("https?://(?:www\\.)?pixeldrain\\.com/u/([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE).find(url)
-        if (pdMatch != null) {
-            return "https://pixeldrain.com/api/file/${pdMatch.groupValues[1]}?download"
-        }
-        return url
     }
 
     private fun rpcCall(port: Int, secret: String, method: String, params: JSONArray): JSONObject? {

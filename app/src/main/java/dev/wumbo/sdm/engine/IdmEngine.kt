@@ -667,9 +667,23 @@ object IdmEngine {
         val httpCode: Int
     )
 
+    internal fun normalizeDirectUrl(url: String): String {
+        val pdPage = Regex("https?://(?:www\\.)?pixeldrain\\.com/u/([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE).find(url)
+        if (pdPage != null) {
+            return "https://pixeldrain.com/api/file/${pdPage.groupValues[1]}?download"
+        }
+        val pdApi = Regex("https?://(?:www\\.)?pixeldrain\\.com/api/file/([A-Za-z0-9_-]+)(?!\\?download)", RegexOption.IGNORE_CASE).find(url)
+        if (pdApi != null && !url.contains("download", ignoreCase = true)) {
+            val sep = if (url.contains('?')) '&' else '?'
+            return "${url}${sep}download"
+        }
+        return url
+    }
+
     internal fun probeUrl(task: DownloadTask): ProbeResult {
+        val effectiveUrl = normalizeDirectUrl(task.url)
         // Try GET Range: bytes=0-0 directly as many servers disallow HEAD or omit Accept-Ranges on HEAD
-        val req = buildRequest(task.url, task)
+        val req = buildRequest(effectiveUrl, task)
             .header("Range", "bytes=0-0")
             .build()
         client.newCall(req).execute().use { resp ->

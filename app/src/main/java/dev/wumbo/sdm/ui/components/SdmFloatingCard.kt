@@ -95,7 +95,7 @@ import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.CookieGrabberActivity
-import dev.wumbo.sdm.ui.SnifferBrowserActivity
+import dev.wumbo.sdm.ui.EmbeddedSnifferBrowser
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -118,7 +118,7 @@ fun SdmFloatingCard(
     val tasks by DownloadStore.tasks.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
     val desiredTab by DownloadStore.selectedTabIndex.collectAsState()
-    val pagerState = rememberPagerState(initialPage = desiredTab, pageCount = { 3 })
+    val pagerState = rememberPagerState(initialPage = desiredTab.coerceIn(0, 3), pageCount = { 4 })
     var showAddBar by remember { mutableStateOf(false) }
 
     LaunchedEffect(desiredTab) {
@@ -130,8 +130,8 @@ fun SdmFloatingCard(
         DownloadStore.selectTab(pagerState.settledPage)
     }
 
-    LaunchedEffect(showAddBar) {
-        onRequestFocusable(showAddBar)
+    LaunchedEffect(showAddBar, pagerState.settledPage) {
+        onRequestFocusable(showAddBar || pagerState.settledPage == 0)
     }
 
     val activeTasks = remember(tasks) {
@@ -145,7 +145,8 @@ fun SdmFloatingCard(
     val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
     // Resize only on settledPage so horizontal swipe runs at pure 60-120fps without WindowManager relayout stutter
     val targetPagerHeight = when (pagerState.settledPage) {
-        0 -> when {
+        0 -> (380.dp * scale)
+        1 -> when {
             activeTasks.size <= 1 -> (185.dp * scale)
             activeTasks.size == 2 -> (300.dp * scale)
             else -> (415.dp * scale)
@@ -210,12 +211,12 @@ fun SdmFloatingCard(
                     },
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val sdmSelected = pagerState.currentPage == 0
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = if (sdmSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.clickable {
-                        DownloadStore.hideOverlay()
-                        SnifferBrowserActivity.launch(ctx)
+                        scope.launch { pagerState.animateScrollToPage(0) }
                     }
                 ) {
                     Row(
@@ -226,14 +227,14 @@ fun SdmFloatingCard(
                         Icon(
                             Icons.Rounded.Bolt,
                             contentDescription = "Browser",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = if (sdmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = if (radarItems.isNotEmpty()) "SDM ${radarItems.size}" else "SDM",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = if (sdmSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
                 }
@@ -246,12 +247,13 @@ fun SdmFloatingCard(
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     tabNames.forEachIndexed { idx, label ->
-                        val selected = pagerState.currentPage == idx
+                        val pageIdx = idx + 1
+                        val selected = pagerState.currentPage == pageIdx
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             modifier = Modifier.clickable {
-                                scope.launch { pagerState.animateScrollToPage(idx) }
+                                scope.launch { pagerState.animateScrollToPage(pageIdx) }
                             }
                         ) {
                             Text(
@@ -311,25 +313,31 @@ fun SdmFloatingCard(
                     onAdd = { url ->
                         showAddBar = false
                         DownloadService.enqueue(ctx, url, showFloating = Settings.canDrawOverlays(ctx))
-                        scope.launch { pagerState.animateScrollToPage(0) }
+                        scope.launch { pagerState.animateScrollToPage(1) }
                     }
                 )
             }
 
             Spacer(Modifier.height(8.dp))
 
-            // Swipeable Content Area
+            // Swipeable Content Area (0 = ⚡ SDM Browser, 1 = Unduh, 2 = Selesai, 3 = Setelan)
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 2,
+                beyondViewportPageCount = 3,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(animatedPagerHeight)
             ) { page ->
                 when (page) {
-                    0 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
-                    1 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
-                    2 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
+                    0 -> EmbeddedSnifferBrowser(
+                        onDownloadStarted = {
+                            scope.launch { pagerState.animateScrollToPage(1) }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(animatedPagerHeight)
+                    )
+                    1 -> ActiveDownloadsList(activeTasks = activeTasks, ctx = ctx, s = s, onShowAdd = { showAddBar = true })
+                    2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
+                    3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
             }
         }

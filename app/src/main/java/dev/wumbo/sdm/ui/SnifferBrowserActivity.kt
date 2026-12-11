@@ -111,7 +111,7 @@ class SnifferBrowserActivity : ComponentActivity() {
                         finish()
                     },
                     onDownloadStarted = {
-                        DownloadStore.selectTab(0)
+                        DownloadStore.selectTab(1)
                         reopenOverlayOnExit = true
                         finish()
                     }
@@ -148,64 +148,12 @@ private fun SnifferBrowserContent(
     onClose: () -> Unit,
     onDownloadStarted: () -> Unit
 ) {
-    val ctx = LocalContext.current
     val s = rememberSdmStrings()
     val sdmSettings by SdmPrefs.settings.collectAsState()
     val radarItems by RadarStore.items.collectAsState()
 
-    var urlInput by remember { mutableStateOf(initialUrl) }
-    var currentPageUrl by remember { mutableStateOf(initialUrl) }
-    var progress by remember { mutableIntStateOf(0) }
-    var loadError by remember { mutableStateOf("") }
-    var isDesktopMode by remember { mutableStateOf(false) }
-    var lastModeSwitchMs by remember { mutableStateOf(0L) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
-    val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-
-    fun applyViewportMode(wv: WebView, desktop: Boolean) {
-        isDesktopMode = desktop
-        wv.settings.userAgentString = if (desktop) desktopUa else mobileUa
-        wv.settings.useWideViewPort = true
-        wv.settings.loadWithOverviewMode = true
-        wv.reload()
-        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode Mobile", Toast.LENGTH_SHORT).show()
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { webViewRef?.destroy() }
-            webViewRef = null
-        }
-    }
-
     val opacity = sdmSettings.overlayOpacity.coerceIn(0.35f, 1.0f)
     val hasCustomBg = sdmSettings.backgroundStyle != BackgroundStyle.NONE
-
-    fun navigateTo(raw: String) {
-        val trimmed = raw.trim()
-        val target = when {
-            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
-            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
-            else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
-        }
-        loadError = ""
-        urlInput = target
-        webViewRef?.loadUrl(target)
-    }
-
-    fun triggerDownload(url: String, cookie: String = "", referer: String = "", ua: String = "") {
-        DownloadService.enqueue(
-            ctx,
-            url,
-            cookie = cookie,
-            referer = referer,
-            ua = ua,
-            showFloating = Settings.canDrawOverlays(ctx)
-        )
-        onDownloadStarted()
-    }
 
     Box(
         modifier = Modifier
@@ -256,7 +204,7 @@ private fun SnifferBrowserContent(
                         .padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // Unified SDM Header (same tabs as main floating card so switching is seamless)
+                    // Unified SDM Header
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +243,7 @@ private fun SnifferBrowserContent(
                                 Surface(
                                     shape = RoundedCornerShape(50),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.clickable { onSwitchToTab(idx) }
+                                    modifier = Modifier.clickable { onSwitchToTab(idx + 1) }
                                 ) {
                                     Text(
                                         text = label,
@@ -317,7 +265,83 @@ private fun SnifferBrowserContent(
                         }
                     }
 
-                    // Compact Address & Search Row
+                    EmbeddedSnifferBrowser(
+                        initialUrl = initialUrl,
+                        onDownloadStarted = onDownloadStarted,
+                        modifier = Modifier.fillMaxWidth().weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+fun EmbeddedSnifferBrowser(
+    initialUrl: String = SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" },
+    onDownloadStarted: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val ctx = LocalContext.current
+    val s = rememberSdmStrings()
+    val radarItems by RadarStore.items.collectAsState()
+
+    var urlInput by remember { mutableStateOf(initialUrl) }
+    var currentPageUrl by remember { mutableStateOf(initialUrl) }
+    var progress by remember { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf("") }
+    var isDesktopMode by remember { mutableStateOf(false) }
+    var lastModeSwitchMs by remember { mutableStateOf(0L) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
+    val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+
+    fun applyViewportMode(wv: WebView, desktop: Boolean) {
+        isDesktopMode = desktop
+        wv.settings.userAgentString = if (desktop) desktopUa else mobileUa
+        wv.settings.useWideViewPort = true
+        wv.settings.loadWithOverviewMode = true
+        wv.reload()
+        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode Mobile", Toast.LENGTH_SHORT).show()
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webViewRef?.destroy() }
+            webViewRef = null
+        }
+    }
+
+    fun navigateTo(raw: String) {
+        val trimmed = raw.trim()
+        val target = when {
+            trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true) -> trimmed
+            trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
+            else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
+        }
+        loadError = ""
+        urlInput = target
+        webViewRef?.loadUrl(target)
+    }
+
+    fun triggerDownload(url: String, cookie: String = "", referer: String = "", ua: String = "") {
+        DownloadService.enqueue(
+            ctx,
+            url,
+            cookie = cookie,
+            referer = referer,
+            ua = ua,
+            showFloating = Settings.canDrawOverlays(ctx)
+        )
+        onDownloadStarted()
+    }
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -499,6 +523,37 @@ private fun SnifferBrowserContent(
                                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                             progress = newProgress
                                         }
+
+                                        override fun onJsAlert(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            result: android.webkit.JsResult?
+                                        ): Boolean {
+                                            result?.cancel()
+                                            return true
+                                        }
+
+                                        override fun onJsConfirm(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            result: android.webkit.JsResult?
+                                        ): Boolean {
+                                            result?.cancel()
+                                            return true
+                                        }
+
+                                        override fun onJsPrompt(
+                                            view: WebView?,
+                                            url: String?,
+                                            message: String?,
+                                            defaultValue: String?,
+                                            result: android.webkit.JsPromptResult?
+                                        ): Boolean {
+                                            result?.cancel()
+                                            return true
+                                        }
                                     }
 
                                     webViewClient = object : WebViewClient() {
@@ -588,8 +643,4 @@ private fun SnifferBrowserContent(
                             }
                         )
                     }
-                }
-            }
-        }
-    }
 }
