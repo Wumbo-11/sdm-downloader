@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -203,6 +204,7 @@ fun SdmFloatingCard(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier.clickable {
+                        DownloadStore.hideOverlay()
                         SnifferBrowserActivity.launch(ctx)
                     }
                 ) {
@@ -687,6 +689,9 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
     val hasOverlay = Settings.canDrawOverlays(ctx)
     val hasAccessibility = SdmAccessibilityService.isRunning
     var homepageDraft by remember(settings.browserHomepage) { mutableStateOf(settings.browserHomepage) }
+    var threadsDraft by remember(settings.threads) { mutableFloatStateOf(settings.threads.toFloat()) }
+    var scaleDraft by remember(settings.floatingScale) { mutableFloatStateOf(settings.floatingScale) }
+    var opacityDraft by remember(settings.overlayOpacity) { mutableFloatStateOf(settings.overlayOpacity) }
 
     Column(
         modifier = Modifier
@@ -768,13 +773,16 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
         ) {
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
-                    "${s.parallelConns}: ${settings.threads} Thread",
+                    "${s.parallelConns}: ${threadsDraft.roundToInt()} Thread",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Slider(
-                    value = settings.threads.toFloat(),
-                    onValueChange = { v -> SdmPrefs.update { it.copy(threads = v.roundToInt().coerceIn(4, 32)) } },
+                    value = threadsDraft,
+                    onValueChange = { threadsDraft = it },
+                    onValueChangeFinished = {
+                        SdmPrefs.update { it.copy(threads = threadsDraft.roundToInt().coerceIn(4, 32)) }
+                    },
                     valueRange = 4f..32f,
                     steps = 6
                 )
@@ -797,24 +805,30 @@ private fun CompactSettingsList(ctx: Context, s: SdmStrings, onRequestFocusable:
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "${s.floatingHeight}: ${(settings.floatingScale * 100).roundToInt()}%",
+                    "${s.floatingHeight}: ${(scaleDraft * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Slider(
-                    value = settings.floatingScale,
-                    onValueChange = { v -> SdmPrefs.update { it.copy(floatingScale = v) } },
+                    value = scaleDraft,
+                    onValueChange = { scaleDraft = it },
+                    onValueChangeFinished = {
+                        SdmPrefs.update { it.copy(floatingScale = scaleDraft.coerceIn(0.75f, 1.35f)) }
+                    },
                     valueRange = 0.75f..1.35f
                 )
 
                 Text(
-                    "${s.floatingOpacity}: ${(settings.overlayOpacity * 100).roundToInt()}%",
+                    "${s.floatingOpacity}: ${(opacityDraft * 100).roundToInt()}%",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Slider(
-                    value = settings.overlayOpacity,
-                    onValueChange = { v -> SdmPrefs.update { it.copy(overlayOpacity = v) } },
+                    value = opacityDraft,
+                    onValueChange = { opacityDraft = it },
+                    onValueChangeFinished = {
+                        SdmPrefs.update { it.copy(overlayOpacity = opacityDraft.coerceIn(0.35f, 1.0f)) }
+                    },
                     valueRange = 0.35f..1.0f
                 )
 

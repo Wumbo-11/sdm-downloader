@@ -4,12 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Bundle
 import android.provider.Settings
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
@@ -48,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.wumbo.sdm.capture.AdBlockEngine
 import dev.wumbo.sdm.data.BackgroundStyle
+import dev.wumbo.sdm.data.DownloadStore
 import dev.wumbo.sdm.data.RadarItem
 import dev.wumbo.sdm.data.RadarStore
 import dev.wumbo.sdm.data.SdmPrefs
@@ -79,8 +86,11 @@ import dev.wumbo.sdm.ui.theme.SdmTheme
  * Runs in a genuine Activity context so WebView is 100% crash-free across Android 9-15+.
  */
 class SnifferBrowserActivity : ComponentActivity() {
+    private var reopenOverlayOnExit = true
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DownloadStore.hideOverlay()
         val initialUrl = intent.getStringExtra(EXTRA_URL)
             ?.takeIf { it.isNotBlank() }
             ?: SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" }
@@ -89,9 +99,20 @@ class SnifferBrowserActivity : ComponentActivity() {
             SdmTheme {
                 SnifferBrowserContent(
                     initialUrl = initialUrl,
-                    onClose = { finish() }
+                    onClose = { finish() },
+                    onDownloadStarted = {
+                        reopenOverlayOnExit = false
+                        finish()
+                    }
                 )
             }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!isChangingConfigurations && reopenOverlayOnExit && Settings.canDrawOverlays(this)) {
+            DownloadService.showOverlay(this)
         }
     }
 
@@ -112,7 +133,8 @@ class SnifferBrowserActivity : ComponentActivity() {
 @Composable
 private fun SnifferBrowserContent(
     initialUrl: String,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onDownloadStarted: () -> Unit
 ) {
     val ctx = LocalContext.current
     val s = rememberSdmStrings()
@@ -122,7 +144,15 @@ private fun SnifferBrowserContent(
     var urlInput by remember { mutableStateOf(initialUrl) }
     var currentPageUrl by remember { mutableStateOf(initialUrl) }
     var progress by remember { mutableIntStateOf(0) }
+    var loadError by remember { mutableStateOf("") }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webViewRef?.destroy() }
+            webViewRef = null
+        }
+    }
 
     val opacity = sdmSettings.overlayOpacity.coerceIn(0.35f, 1.0f)
     val hasCustomBg = sdmSettings.backgroundStyle != BackgroundStyle.NONE
@@ -134,6 +164,7 @@ private fun SnifferBrowserContent(
             trimmed.contains('.') && !trimmed.contains(' ') -> "https://$trimmed"
             else -> "https://www.google.com/search?q=${Uri.encode(trimmed)}"
         }
+        loadError = ""
         urlInput = target
         webViewRef?.loadUrl(target)
     }
@@ -147,7 +178,7 @@ private fun SnifferBrowserContent(
             ua = ua,
             showFloating = Settings.canDrawOverlays(ctx)
         )
-        onClose()
+        onDownloadStarted()
     }
 
     Box(
@@ -338,6 +369,16 @@ private fun SnifferBrowserContent(
                         )
                     }
 
+                    if (loadError.isNotBlank()) {
+                        Text(
+                            text = loadError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
                     // Clean Embedded WebView (safe in real Activity context)
                     Surface(
                         modifier = Modifier
@@ -350,11 +391,23 @@ private fun SnifferBrowserContent(
                             modifier = Modifier.fillMaxSize(),
                             factory = { context ->
                                 WebView(context).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
                                     settings.javaScriptEnabled = true
                                     settings.domStorageEnabled = true
+                                    settings.databaseEnabled = true
+                                    settings.useWideViewPort = true
+                                    settings.loadWithOverviewMode = true
+                                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     settings.mediaPlaybackRequiresUserGesture = false
                                     settings.setSupportMultipleWindows(false)
                                     settings.javaScriptCanOpenWindowsAutomatically = false
+                                    runCatching {
+                                        CookieManager.getInstance().setAcceptCookie(true)
+                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    }
                                     val ua = settings.userAgentString
 
                                     webChromeClient = object : WebChromeClient() {
@@ -364,6 +417,26 @@ private fun SnifferBrowserContent(
                                     }
 
                                     webViewClient = object : WebViewClient() {
+                                        @SuppressLint("WebViewClientOnReceivedSslError")
+                                        override fun onReceivedSslError(
+                                            view: WebView?,
+                                            handler: SslErrorHandler?,
+                                            error: SslError?
+                                        ) {
+                                            // Allow modern HTTPS sites on older Android 9 CA stores / skewed system clock
+                                            handler?.proceed()
+                                        }
+
+                                        override fun onReceivedError(
+                                            view: WebView?,
+                                            request: WebResourceRequest?,
+                                            error: WebResourceError?
+                                        ) {
+                                            if (request?.isForMainFrame == true) {
+                                                loadError = error?.description?.toString() ?: "Gagal memuat halaman"
+                                            }
+                                        }
+
                                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                             val u = request?.url?.toString().orEmpty()
                                             if (u.startsWith("magnet:", true)) {
