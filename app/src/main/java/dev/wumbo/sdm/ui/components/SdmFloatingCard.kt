@@ -10,9 +10,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -74,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,12 +98,14 @@ import dev.wumbo.sdm.data.ThemeMode
 import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.overlay.openDownloadedFile
 import dev.wumbo.sdm.service.DownloadService
+import dev.wumbo.sdm.ui.BrowserController
 import dev.wumbo.sdm.ui.CookieGrabberActivity
 import dev.wumbo.sdm.ui.EmbeddedSnifferBrowser
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SdmFloatingCard(
     modifier: Modifier = Modifier,
@@ -120,6 +126,10 @@ fun SdmFloatingCard(
     val desiredTab by DownloadStore.selectedTabIndex.collectAsState()
     val pagerState = rememberPagerState(initialPage = desiredTab.coerceIn(0, 3), pageCount = { 4 })
     var showAddBar by remember { mutableStateOf(false) }
+    var showBrowserTools by remember { mutableStateOf(false) }
+    val browserController = remember { BrowserController() }
+    var manualHeightDeltaDp by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current.density
 
     LaunchedEffect(desiredTab) {
         if (pagerState.currentPage != desiredTab) {
@@ -144,7 +154,7 @@ fun SdmFloatingCard(
     val scale = settings.floatingScale.coerceIn(0.75f, 1.35f)
     val opacity = settings.overlayOpacity.coerceIn(0.35f, 1.0f)
     // Resize only on settledPage so horizontal swipe runs at pure 60-120fps without WindowManager relayout stutter
-    val targetPagerHeight = when (pagerState.settledPage) {
+    val basePagerHeight = when (pagerState.settledPage) {
         0 -> (380.dp * scale)
         1 -> when {
             activeTasks.size <= 1 -> (185.dp * scale)
@@ -153,6 +163,7 @@ fun SdmFloatingCard(
         }
         else -> (235.dp * scale)
     }
+    val targetPagerHeight = (basePagerHeight + manualHeightDeltaDp.dp).coerceIn(150.dp, 560.dp)
     val animatedPagerHeight by animateDpAsState(
         targetValue = targetPagerHeight,
         animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
@@ -215,9 +226,15 @@ fun SdmFloatingCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (sdmSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.clickable {
-                        scope.launch { pagerState.animateScrollToPage(0) }
-                    }
+                    modifier = Modifier.combinedClickable(
+                        onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                        onLongClick = {
+                            if (pagerState.currentPage != 0) {
+                                scope.launch { pagerState.animateScrollToPage(0) }
+                            }
+                            showBrowserTools = !showBrowserTools
+                        }
+                    )
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -306,6 +323,41 @@ fun SdmFloatingCard(
                 }
             }
 
+            // Long-press ⚡ SDM quick tools strip
+            AnimatedVisibility(visible = showBrowserTools && pagerState.currentPage == 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val toolChips = listOf(
+                        (if (browserController.isDesktopMode) "Mode: PC" else "Mode: HP") to { browserController.toggleDesktopMode() },
+                        "Refresh" to { browserController.reload() },
+                        "+ Tab" to { browserController.addTab() },
+                        "Grab File" to { browserController.grabMedia() },
+                        "Tutup Menu" to { showBrowserTools = false }
+                    )
+                    toolChips.forEach { (label, action) ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.clickable { action() }
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             // Inline Add URL Bar
             AnimatedVisibility(visible = showAddBar) {
                 InlineAddUrlBar(
@@ -330,6 +382,7 @@ fun SdmFloatingCard(
             ) { page ->
                 when (page) {
                     0 -> EmbeddedSnifferBrowser(
+                        controller = browserController,
                         onDownloadStarted = {
                             scope.launch { pagerState.animateScrollToPage(1) }
                         },
@@ -339,6 +392,28 @@ fun SdmFloatingCard(
                     2 -> CompletedFilesList(completedTasks = completedTasks, ctx = ctx, s = s)
                     3 -> CompactSettingsList(ctx = ctx, s = s, onRequestFocusable = onRequestFocusable)
                 }
+            }
+
+            // Manual bottom expand/shrink drag handle
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            manualHeightDeltaDp = (manualHeightDeltaDp + (dragAmount / density)).coerceIn(-120f, 280f)
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(46.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f))
+                )
             }
         }
         }

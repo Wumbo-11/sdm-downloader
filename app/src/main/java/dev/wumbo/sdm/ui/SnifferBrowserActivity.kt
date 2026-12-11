@@ -60,9 +60,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,6 +90,7 @@ import dev.wumbo.sdm.data.rememberSdmStrings
 import dev.wumbo.sdm.service.DownloadService
 import dev.wumbo.sdm.ui.components.ThemeBackgroundCanvas
 import dev.wumbo.sdm.ui.theme.SdmTheme
+import dev.wumbo.sdm.ui.theme.isSdmDarkTheme
 import kotlin.math.abs
 
 /**
@@ -283,40 +286,137 @@ private fun SnifferBrowserContent(
     }
 }
 
+class BrowserController {
+    var isDesktopMode by mutableStateOf(false)
+    var showTabsStrip by mutableStateOf(false)
+    internal var onToggleDesktop: () -> Unit = {}
+    internal var onReload: () -> Unit = {}
+    internal var onAddTab: () -> Unit = {}
+    internal var onGrabMedia: () -> Unit = {}
+
+    fun toggleDesktopMode() = onToggleDesktop()
+    fun reload() = onReload()
+    fun addTab() = onAddTab()
+    fun grabMedia() = onGrabMedia()
+}
+
+private data class BrowserTabItem(
+    val id: Long,
+    val url: String,
+    val title: String
+)
+
+private const val SMART_DARK_ON_JS = """
+(function(){
+    try {
+        var bg = window.getComputedStyle(document.body || document.documentElement).backgroundColor;
+        var m = bg && bg.match(/\d+/g);
+        var isLight = true;
+        if (m && m.length >= 3) {
+            var r = +m[0], g = +m[1], b = +m[2], a = m.length >= 4 ? parseFloat(m[3]) : 1;
+            if (a > 0.1) {
+                var lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+                isLight = lum > 0.45;
+            }
+        }
+        var old = document.getElementById('sdm-dark-css');
+        if (!isLight) { if (old) old.remove(); return; }
+        if (old) return;
+        var s = document.createElement('style');
+        s.id = 'sdm-dark-css';
+        s.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #121212 !important; } img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
+        (document.head || document.documentElement).appendChild(s);
+    } catch(e){}
+})();
+"""
+
+private const val SMART_DARK_OFF_JS = """
+(function(){ var s = document.getElementById('sdm-dark-css'); if (s) s.remove(); })();
+"""
+
+private const val GRAB_MEDIA_JS = """
+(function(){
+    var urls = [];
+    document.querySelectorAll('video[src], audio[src], source[src], a[href]').forEach(function(el){
+        var u = el.src || el.href || '';
+        if (u && u.indexOf('http') === 0) urls.push(u);
+    });
+    return urls.slice(0, 40).join('\n');
+})();
+"""
+
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun EmbeddedSnifferBrowser(
     initialUrl: String = SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" },
+    controller: BrowserController = remember { BrowserController() },
     onDownloadStarted: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ctx = LocalContext.current
     val s = rememberSdmStrings()
     val radarItems by RadarStore.items.collectAsState()
+    val isDarkTheme = isSdmDarkTheme()
 
-    var urlInput by remember { mutableStateOf(initialUrl) }
-    var currentPageUrl by remember { mutableStateOf(initialUrl) }
+    val homepage = remember { SdmPrefs.settings.value.browserHomepage.ifBlank { "https://www.google.com" } }
+    val tabs = remember { mutableStateListOf(BrowserTabItem(1L, initialUrl, "Tab 1")) }
+    var activeTabIndex by remember { mutableIntStateOf(0) }
+    var nextTabId by remember { mutableIntStateOf(2) }
+    val activeTab = tabs.getOrElse(activeTabIndex) { tabs.first() }
+
+    var urlInput by remember(activeTab.id) { mutableStateOf(activeTab.url) }
+    var currentPageUrl by remember(activeTab.id) { mutableStateOf(activeTab.url) }
     var progress by remember { mutableIntStateOf(0) }
     var loadError by remember { mutableStateOf("") }
-    var isDesktopMode by remember { mutableStateOf(false) }
-    var lastModeSwitchMs by remember { mutableStateOf(0L) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     val mobileUa = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
     val desktopUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
     fun applyViewportMode(wv: WebView, desktop: Boolean) {
-        isDesktopMode = desktop
+        controller.isDesktopMode = desktop
         wv.settings.userAgentString = if (desktop) desktopUa else mobileUa
         wv.settings.useWideViewPort = true
         wv.settings.loadWithOverviewMode = true
         wv.settings.textZoom = if (desktop) 78 else 100
         wv.setInitialScale(if (desktop) 45 else 0)
         wv.reload()
-        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode Mobile", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, if (desktop) "Mode Desktop (PC)" else "Mode HP (Mobile)", Toast.LENGTH_SHORT).show()
     }
 
-    DisposableEffect(Unit) {
+    LaunchedEffect(isDarkTheme, webViewRef) {
+        webViewRef?.evaluateJavascript(if (isDarkTheme) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+    }
+
+    controller.onToggleDesktop = {
+        webViewRef?.let { applyViewportMode(it, !controller.isDesktopMode) }
+    }
+    controller.onReload = {
+        webViewRef?.reload()
+    }
+    controller.onAddTab = {
+        val id = nextTabId++.toLong()
+        tabs.add(BrowserTabItem(id, homepage, "Tab ${tabs.size + 1}"))
+        activeTabIndex = tabs.lastIndex
+        controller.showTabsStrip = true
+    }
+    controller.onGrabMedia = {
+        webViewRef?.evaluateJavascript(GRAB_MEDIA_JS) { raw ->
+            val lines = raw?.trim('"')?.split("\\n").orEmpty()
+            var added = 0
+            for (u in lines) {
+                if (LinkCatcher.looksDownloadable(u)) {
+                    val cookie = runCatching { CookieManager.getInstance().getCookie(currentPageUrl) }.getOrNull().orEmpty()
+                    val name = Uri.parse(u).lastPathSegment?.takeIf { it.isNotBlank() } ?: "media"
+                    RadarStore.add(RadarItem(u, name, "Grab", cookie, currentPageUrl, webViewRef?.settings?.userAgentString ?: mobileUa))
+                    added++
+                }
+            }
+            Toast.makeText(ctx, if (added > 0) "Ditemukan $added link unduhan" else "Tidak ada link media baru", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    DisposableEffect(activeTab.id) {
         onDispose {
             runCatching { webViewRef?.destroy() }
             webViewRef = null
@@ -332,6 +432,7 @@ fun EmbeddedSnifferBrowser(
         }
         loadError = ""
         urlInput = target
+        tabs[activeTabIndex] = activeTab.copy(url = target)
         webViewRef?.loadUrl(target)
     }
 
@@ -376,17 +477,18 @@ fun EmbeddedSnifferBrowser(
 
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isDesktopMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            color = if (controller.showTabsStrip) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.clickable {
-                                webViewRef?.let { applyViewportMode(it, !isDesktopMode) }
+                                controller.showTabsStrip = !controller.showTabsStrip
                             }
                         ) {
                             Text(
-                                text = if (isDesktopMode) "PC" else "HP",
+                                text = "${tabs.size}",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDesktopMode) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (controller.showTabsStrip) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
                             )
                         }
 
@@ -401,6 +503,68 @@ fun EmbeddedSnifferBrowser(
                                 tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(8.dp).size(18.dp)
                             )
+                        }
+                    }
+
+                    // Browser Tabs Strip (toggled by tab count button or + Tab)
+                    if (controller.showTabsStrip) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            tabs.forEachIndexed { idx, t ->
+                                val selected = idx == activeTabIndex
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.clickable { activeTabIndex = idx }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = t.title.take(14),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                        if (tabs.size > 1) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Tutup Tab",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable {
+                                                        tabs.removeAt(idx)
+                                                        if (activeTabIndex >= tabs.size) {
+                                                            activeTabIndex = tabs.lastIndex
+                                                        }
+                                                    },
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
+                                modifier = Modifier.clickable { controller.addTab() }
+                            ) {
+                                Text(
+                                    text = "+ Tab",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -492,6 +656,7 @@ fun EmbeddedSnifferBrowser(
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     ) {
+                        androidx.compose.runtime.key(activeTab.id) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
                             factory = { context ->
@@ -521,30 +686,11 @@ fun EmbeddedSnifferBrowser(
                                         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                     }
 
-                                    // Instant vertical scroll + pinch-to-zoom without HorizontalPager stealing touch
+                                    // Instant vertical scroll + normal pinch-to-zoom without HorizontalPager stealing touch
                                     val wv = this
-                                    val scaleDetector = ScaleGestureDetector(
-                                        context,
-                                        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-                                            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                                                val now = System.currentTimeMillis()
-                                                if (now - lastModeSwitchMs < 2200L) return false
-                                                val sf = detector.scaleFactor
-                                                if (sf < 0.88f && !isDesktopMode && !wv.canZoomOut()) {
-                                                    lastModeSwitchMs = now
-                                                    applyViewportMode(wv, desktop = true)
-                                                } else if (sf > 1.22f && isDesktopMode) {
-                                                    lastModeSwitchMs = now
-                                                    applyViewportMode(wv, desktop = false)
-                                                }
-                                                return false
-                                            }
-                                        }
-                                    )
                                     var downX = 0f
                                     var downY = 0f
                                     setOnTouchListener { _, ev ->
-                                        scaleDetector.onTouchEvent(ev)
                                         when (ev.actionMasked) {
                                             MotionEvent.ACTION_DOWN -> {
                                                 downX = ev.x
@@ -704,9 +850,16 @@ fun EmbeddedSnifferBrowser(
                                             if (url != null) {
                                                 currentPageUrl = url
                                                 urlInput = url
+                                                val title = view?.title?.takeIf { it.isNotBlank() }
+                                                    ?: runCatching { Uri.parse(url).host }.getOrNull()
+                                                    ?: "Tab"
+                                                if (activeTabIndex in tabs.indices) {
+                                                    tabs[activeTabIndex] = tabs[activeTabIndex].copy(url = url, title = title)
+                                                }
                                             }
                                             view?.evaluateJavascript(AdBlockEngine.COSMETIC_JS, null)
-                                            if (isDesktopMode) {
+                                            view?.evaluateJavascript(if (isDarkTheme) SMART_DARK_ON_JS else SMART_DARK_OFF_JS, null)
+                                            if (controller.isDesktopMode) {
                                                 view?.evaluateJavascript(
                                                     "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1280, initial-scale=0.35, user-scalable=yes';})();",
                                                     null
@@ -720,11 +873,12 @@ fun EmbeddedSnifferBrowser(
                                         triggerDownload(dlUrl, cookie, currentPageUrl, userAgent ?: ua)
                                     }
 
-                                    loadUrl(initialUrl)
+                                    loadUrl(activeTab.url)
                                     webViewRef = this
                                 }
                             }
                         )
+                        }
                     }
     }
 }

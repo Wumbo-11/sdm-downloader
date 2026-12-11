@@ -38,8 +38,9 @@ object AdBlockEngine {
         "vast.xml", "vpaid", "doubleclick", "googlesyndication", "exoclick", "adsterra",
         "propellerads", "popads", "juicyads", "mgid.com", "taboola", "outbrain",
         "/iklan/", "iklan-", "slotgacor", "gacor", "maxwin", "rollingan", "lgopro",
-        "lgomax", "usahampo", "100pro", "togel", "sbobet", "judionline", "rtpslot",
-        "clickadu", "hilltopads", "monetag", "admaven", "adcash", "onclick"
+        "lgomax", "usahampo", "100pro", "ratu89", "rusia777", "kaiko", "gaza88",
+        "jpdewa", "togel", "sbobet", "judionline", "rtpslot", "clickadu",
+        "hilltopads", "monetag", "admaven", "adcash", "onclick"
     )
 
     fun shouldBlock(url: String): Boolean {
@@ -68,22 +69,8 @@ object AdBlockEngine {
     const val COSMETIC_JS: String = """
         (function(){
             try {
-                // 1. Block ALL JS popups & popunders
+                // 1. Block JS popups without breaking document/body delegated link clicks!
                 window.open = function() { return null; };
-                var origAdd = EventTarget.prototype.addEventListener;
-                EventTarget.prototype.addEventListener = function(type, fn, opts) {
-                    if (type === 'click' || type === 'mousedown' || type === 'touchstart' || type === 'mouseup') {
-                        if (this === window || this === document || this === document.documentElement || this === document.body) {
-                            return;
-                        }
-                    }
-                    return origAdd.call(this, type, fn, opts);
-                };
-                if (document.body) {
-                    document.body.onclick = null;
-                    document.onclick = null;
-                    window.onclick = null;
-                }
 
                 // 2. Inject aggressive CSS to hide banners, popups, sticky/floating ad boxes, ad iframes
                 if (!document.getElementById('sdm-adblock-css')) {
@@ -105,37 +92,55 @@ object AdBlockEngine {
                 }
 
                 // 3. Remove fixed/floating overlay banners & gambling/slot/popunder elements dynamically
-                var adWordRe = /(slot|gacor|maxwin|rollingan|cashback|bonus new member|daftar sekarang|togel|judi|casino|sbobet|jackpot|lgopro|lgomax|usahampo|100pro|iklan)/i;
+                var adWordRe = /(slot|gacor|maxwin|rollingan|cashback|bonus new member|daftar sekarang|togel|judi|casino|sbobet|jackpot|lgopro|lgomax|usahampo|100pro|ratu89|rusia777|kaiko|gaza88|jpdewa|wede|depo|scatter|toto|iklan)/i;
+                function isExternalHost(h) {
+                    if (!h || h === location.hostname) return false;
+                    return !h.endsWith('.' + location.hostname) && !location.hostname.endsWith('.' + h);
+                }
                 function cleanAds() {
-                    var all = document.querySelectorAll('div, section, aside, ins, iframe, a');
+                    // Remove stacked external banner links (typical on anime/streaming sites)
+                    var links = document.querySelectorAll('a[href]');
+                    for (var j = 0; j < links.length; j++) {
+                        var a = links[j];
+                        if (!a || !a.parentNode) continue;
+                        var img = a.querySelector('img');
+                        if (!img) continue;
+                        var src = (img.getAttribute('src') || '') + ' ' + (img.getAttribute('alt') || '') + ' ' + (a.getAttribute('href') || '');
+                        if (adWordRe.test(src)) {
+                            a.style.display = 'none';
+                            continue;
+                        }
+                        if (isExternalHost(a.hostname)) {
+                            var r = img.getBoundingClientRect();
+                            if ((r.width >= 150 && r.height >= 28 && r.width / Math.max(1, r.height) >= 2.0) || src.indexOf('.gif') !== -1) {
+                                a.style.display = 'none';
+                            }
+                        }
+                    }
+
+                    // Remove fixed/absolute overlay ad boxes & CLOSE X banner stacks
+                    var all = document.querySelectorAll('div, section, aside, ins, iframe');
                     for (var i = 0; i < all.length; i++) {
                         var el = all[i];
                         if (!el || !el.parentNode) continue;
                         var st = window.getComputedStyle(el);
                         var pos = st.position;
                         var z = parseInt(st.zIndex, 10) || 0;
-                        // Fixed/absolute high-z overlays that are ads or invisible click-shields
+                        var txt = (el.innerText || '').trim();
                         if ((pos === 'fixed' || pos === 'absolute') && z >= 99) {
-                            var txt = (el.innerText || '') + ' ' + (el.innerHTML || '');
                             var rect = el.getBoundingClientRect();
                             var isHugeInvisible = (rect.width >= window.innerWidth * 0.85 && rect.height >= window.innerHeight * 0.85 && parseFloat(st.opacity) < 0.15);
-                            if (isHugeInvisible || adWordRe.test(txt)) {
+                            if (isHugeInvisible || adWordRe.test(txt) || adWordRe.test(el.innerHTML || '')) {
                                 el.remove();
                                 continue;
                             }
-                            if (el.querySelector('img[src*=".gif"], img[src*="banner"], a[target="_blank"] > img')) {
-                                var link = el.querySelector('a[href]');
-                                if (link && link.hostname && link.hostname !== location.hostname) {
-                                    el.remove();
-                                    continue;
-                                }
-                            }
                         }
-                        // Inline gambling/banner links
-                        if (el.tagName === 'A' && el.hostname && el.hostname !== location.hostname) {
-                            var img = el.querySelector('img');
-                            if (img && (adWordRe.test(el.href) || adWordRe.test(img.src) || adWordRe.test(img.alt || ''))) {
-                                el.style.display = 'none';
+                        // Banner stack container with "CLOSE" button & multiple external image links
+                        if (/^close\s*x?$/i.test(txt) || (txt.length < 30 && /close\s*x/i.test(txt))) {
+                            var parent = el.parentElement;
+                            if (parent && parent.querySelectorAll('a[href] img').length >= 2) {
+                                parent.remove();
+                                continue;
                             }
                         }
                     }

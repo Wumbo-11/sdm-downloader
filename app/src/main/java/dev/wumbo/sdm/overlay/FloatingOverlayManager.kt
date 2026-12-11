@@ -97,6 +97,7 @@ class FloatingOverlayManager(private val ctx: Context) {
     private var isHoveringDismissState = mutableStateOf(false)
     private var savedBubbleX: Int = 0
     private var savedBubbleY: Int = 0
+    private var savedCardY: Int = 0
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(ctx) || SdmAccessibilityService.instance != null
 
@@ -192,7 +193,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
                             }
                             val targetX = if (minimized) savedBubbleX else 0
-                            val targetY = if (minimized) savedBubbleY else 0
+                            val targetY = if (minimized) savedBubbleY else savedCardY
                             if (p.width != targetW || p.flags != targetFlags || p.x != targetX || p.y != targetY) {
                                 p.width = targetW
                                 p.flags = targetFlags
@@ -209,6 +210,8 @@ class FloatingOverlayManager(private val ctx: Context) {
                                 p.x += dx.roundToInt()
                                 savedBubbleX = p.x
                                 savedBubbleY = p.y + dy.roundToInt()
+                            } else {
+                                savedCardY = p.y + dy.roundToInt()
                             }
                             p.y += dy.roundToInt()
                             runCatching { activeWm.updateViewLayout(this, p) }
@@ -226,7 +229,7 @@ class FloatingOverlayManager(private val ctx: Context) {
                         onResetCenter = {
                             val p = mainParams ?: return@FloatingOverlayRoot
                             p.x = 0
-                            p.y = 0
+                            p.y = savedCardY
                             runCatching { activeWm.updateViewLayout(this, p) }
                         }
                     )
